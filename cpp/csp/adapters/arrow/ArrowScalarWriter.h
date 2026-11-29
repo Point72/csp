@@ -141,8 +141,7 @@ private:
         else if constexpr( std::is_same_v<CspT, Time> )
             appendFixed<Unsafe, ::arrow::Time64Builder>( v.asNanoseconds() );
         else if constexpr( std::is_same_v<CspT, Date> )
-            appendFixed<Unsafe, ::arrow::Date32Builder>(
-                static_cast<int32_t>( DateTime( v.year(), v.month(), v.day() ).asNanoseconds() / csp::NANOS_PER_DAY ) );
+            appendFixed<Unsafe, ::arrow::Date32Builder>( v.daysSinceEpoch() );
         else if constexpr( std::is_same_v<CspT, std::string> )
             appendVarLen( v.c_str(), static_cast<int32_t>( v.length() ) );
         else if constexpr( std::is_same_v<CspT, CspEnum> )

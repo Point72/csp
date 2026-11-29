@@ -207,6 +207,10 @@ public:
     static Date today();
     static Date fromYYYYMMDD( const std::string & );
 
+    //days since 1970-01-01, as arrow's date32 stores dates.  Unlike going through DateTime, these cover any year
+    int32_t daysSinceEpoch() const;
+    static Date fromDaysSinceEpoch( int64_t days );
+
     static Date NONE() { return Date( -1, -1, -1 ); }
 
 private:
@@ -242,6 +246,31 @@ inline Date::Date( int16_t year, int8_t month, int8_t day )
     repr().year  = year;
     repr().month = month;
     repr().day   = day;
+}
+
+//days_from_civil and civil_from_days from Howard Hinnant's date algorithms ( proleptic Gregorian calendar )
+inline int32_t Date::daysSinceEpoch() const
+{
+    int64_t m   = month();
+    int64_t y   = year() - ( m <= 2 );
+    int64_t era = ( y >= 0 ? y : y - 399 ) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = ( 153 * ( m > 2 ? m - 3 : m + 9 ) + 2 ) / 5 + day() - 1;
+    int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return static_cast<int32_t>( era * 146097 + doe - 719468 );
+}
+
+inline Date Date::fromDaysSinceEpoch( int64_t days )
+{
+    int64_t z   = days + 719468;
+    int64_t era = ( z >= 0 ? z : z - 146096 ) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = ( doe - doe / 1460 + doe / 36524 - doe / 146096 ) / 365;
+    int64_t doy = doe - ( 365 * yoe + yoe / 4 - yoe / 100 );
+    int64_t mp  = ( 5 * doy + 2 ) / 153;
+    int64_t d   = doy - ( 153 * mp + 2 ) / 5 + 1;
+    int64_t m   = mp < 10 ? mp + 3 : mp - 9;
+    return Date( static_cast<int16_t>( yoe + era * 400 + ( m <= 2 ) ), static_cast<int8_t>( m ), static_cast<int8_t>( d ) );
 }
 
 inline tm Date::asTM( bool do_mktime ) const

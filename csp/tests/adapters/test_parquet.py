@@ -937,6 +937,59 @@ class TestParquet(unittest.TestCase):
                 )
                 self.assertEqual(v1, v2)
 
+    def test_dates_outside_datetime_range(self):
+        # Dates before 1677-09-22 or after 2262-04-11 don't fit in nanoseconds since 1970, and used to be
+        # written and read as other dates (9999-12-31 as 1816-03-30)
+        from datetime import date
+
+        class DateStruct(csp.Struct):
+            d: date
+
+        dates = [
+            date(1, 1, 1),
+            date(1600, 2, 29),
+            date(1677, 9, 21),
+            date(1970, 1, 1),
+            date(2262, 4, 12),
+            date(9999, 12, 31),
+        ]
+
+        @csp.graph
+        def write_data(file_name: str, binary_arrow: bool):
+            writer = ParquetWriter(
+                file_name=file_name,
+                timestamp_column_name="TIME",
+                config=ParquetOutputConfig(write_arrow_binary=binary_arrow),
+            )
+            writer.publish_struct(
+                csp.curve(DateStruct, [(timedelta(seconds=i), DateStruct(d=d)) for i, d in enumerate(dates)])
+            )
+
+        @csp.graph
+        def read_data(file_name: str, binary_arrow: bool):
+            reader = ParquetReader(file_name, time_column="TIME", binary_arrow=binary_arrow)
+            csp.add_graph_output("d", reader.subscribe_all(DateStruct))
+
+        start = datetime(2022, 1, 1)
+        for binary_arrow in [False, True]:
+            with tempfile.NamedTemporaryFile(prefix="csp_unit_tests", mode="w") as temp_file:
+                temp_file.close()
+                csp.run(write_data, temp_file.name, binary_arrow, starttime=start, endtime=timedelta(seconds=10))
+                if not binary_arrow:
+                    self.assertEqual(pyarrow.parquet.read_table(temp_file.name).column("d").to_pylist(), dates)
+                res = csp.run(read_data, temp_file.name, binary_arrow, starttime=start, endtime=timedelta(seconds=10))
+                self.assertEqual([v.d for _, v in res["d"]], dates)
+
+        # date32 and date64 columns written by pyarrow
+        times = [start + timedelta(seconds=i) for i in range(len(dates))]
+        for typ in [pyarrow.date32(), pyarrow.date64()]:
+            table = pyarrow.table({"TIME": pyarrow.array(times), "d": pyarrow.array(dates, type=typ)})
+            with tempfile.NamedTemporaryFile(prefix="csp_unit_tests", mode="w") as temp_file:
+                temp_file.close()
+                pyarrow.parquet.write_table(table, temp_file.name)
+                res = csp.run(read_data, temp_file.name, False, starttime=start, endtime=timedelta(seconds=10))
+                self.assertEqual([v.d for _, v in res["d"]], dates, str(typ))
+
     def test_write_metadata(self):
         class MyStruct(csp.Struct):
             a: int

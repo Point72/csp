@@ -342,12 +342,14 @@ std::unique_ptr<FieldReader> createFieldReader(
         case ::arrow::Type::DATE32:
             return makeReader<::arrow::Date32Array, Date>( name, f,
                 []( auto & arr, int64_t i ) -> Date {
-                    return DateTime::fromNanoseconds( static_cast<int64_t>( arr.Value( i ) ) * csp::NANOS_PER_DAY ).date();
+                    return Date::fromDaysSinceEpoch( arr.Value( i ) );
                 } );
         case ::arrow::Type::DATE64:
             return makeReader<::arrow::Date64Array, Date>( name, f,
                 []( auto & arr, int64_t i ) -> Date {
-                    return DateTime::fromNanoseconds( arr.Value( i ) * csp::NANOS_PER_MILLISECOND ).date();
+                    const int64_t millisPerDay = csp::NANOS_PER_DAY / csp::NANOS_PER_MILLISECOND;
+                    int64_t millis = arr.Value( i );
+                    return Date::fromDaysSinceEpoch( millis / millisPerDay - ( millis % millisPerDay < 0 ) );
                 } );
 
         case ::arrow::Type::TIME32:

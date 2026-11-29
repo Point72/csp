@@ -376,6 +376,56 @@ class TestDynamic(unittest.TestCase):
             for tick in v:
                 self.assertEqual(tick[1].key, k)
 
+    def test_attach_remove_and_add_same_cycle(self):
+        # A key removed and another added in the same engine cycle used to give the new
+        # instance's csp.attach() edge the wrong element of the trigger basket
+        @csp.node
+        def trigger(ops: ts[List[str]]) -> csp.DynamicBasket[str, str]:
+            if csp.ticked(ops):
+                for op in ops:
+                    if op.startswith("-"):
+                        csp.remove_dynamic_key(op[1:])
+                    else:
+                        csp.output({op: f"{op}{csp.num_ticks(ops)}"})
+
+        @csp.node
+        def tag(key: str, x: ts[str]) -> ts[str]:
+            if csp.ticked(x):
+                return f"{key}:{x}"
+
+        @csp.graph
+        def dyn_graph(key: str, x: ts[str]) -> ts[str]:
+            return tag(key, x)
+
+        @csp.node
+        def ticked(x: csp.DynamicBasket[str, str]) -> ts[Dict[str, str]]:
+            if csp.ticked(x):
+                return dict(x.tickeditems())
+
+        def g():
+            ops = csp.curve(
+                List[str],
+                [
+                    (timedelta(seconds=0), ["A", "B", "C"]),
+                    (timedelta(seconds=1), ["-A", "D"]),
+                    (timedelta(seconds=2), ["E", "-B"]),
+                    (timedelta(seconds=3), ["-E", "-C", "F", "A", "D"]),
+                ],
+            )
+            out = csp.dynamic(trigger(ops), dyn_graph, csp.snapkey(), csp.attach())
+            csp.add_graph_output("o", ticked(out))
+
+        res = csp.run(g, starttime=datetime(2021, 6, 22), endtime=timedelta(seconds=10))
+        self.assertEqual(
+            [v for _, v in res["o"]],
+            [
+                {"A": "A:A1", "B": "B:B1", "C": "C:C1"},
+                {"D": "D:D2"},
+                {"E": "E:E3"},
+                {"F": "F:F4", "A": "A:A4", "D": "D:D4"},
+            ],
+        )
+
     def test_nested_dynamics(self):
         @csp.graph
         def dyn_graph_inner(parent_key: str, key: str, x: ts[int]) -> ts[DynData]:

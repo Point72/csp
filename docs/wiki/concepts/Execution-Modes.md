@@ -55,6 +55,7 @@ def show_times(tick: csp.ts[bool]):
         print(f"engine={csp.now()} wallclock={datetime.now(timezone.utc)} realtime={csp.in_realtime()}")
 
 
+@csp.graph
 def replay_to_realtime():
     show_times(csp.timer(timedelta(seconds=1)))
 

@@ -31,6 +31,20 @@ class TestTypeChecking(unittest.TestCase):
     class Dummy3:
         pass
 
+    def test_excess_positional_arguments(self):
+        @csp.node
+        def value(x: ts[int], offset: int) -> ts[int]:
+            with csp.alarms():
+                alarm = csp.alarm(int)
+            if csp.ticked(x):
+                return x + offset
+
+        def graph():
+            value(csp.const(1), 2, 3)
+
+        with self.assertRaisesRegex(TypeError, "value takes 2 arguments but given 3"):
+            build_graph(graph)
+
     def test_graph_build_type_checking(self):
         @csp.node
         def typed_ts(x: ts[int]):

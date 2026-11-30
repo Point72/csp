@@ -965,9 +965,12 @@ int PyStruct_setattro( PyStruct * self, PyObject * attr, PyObject * value )
 PyObject * PyStruct_copy( PyStruct * self )
 {
     CSP_BEGIN_METHOD;
-    PyObject * copy = self -> ob_type -> tp_alloc( self -> ob_type, 0 );
-    new ( copy ) PyStruct( self -> struct_ -> copy() );
-    return copy;
+    //Same as deepcopy below: copy() deepcopies default values, which may kick in a GC collect,
+    //so the struct must be built before tp_alloc adds the PyStruct to GC
+    auto copy = self -> struct_ -> copy();
+    PyObject * pyCopy = self -> ob_type -> tp_alloc( self -> ob_type, 0 );
+    new ( pyCopy ) PyStruct( copy );
+    return pyCopy;
     CSP_RETURN_NULL;
 }
 

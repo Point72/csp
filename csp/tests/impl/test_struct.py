@@ -4269,6 +4269,22 @@ class TestCspStruct(unittest.TestCase):
         del s
         gc.collect(0)
 
+    def test_copy_gc_during_default_deepcopy(self):
+        """Was a crashing bug: copy() exposed a partially constructed struct to GC while deepcopying default values"""
+        import gc
+
+        class T(csp.Struct):
+            a: int
+            l: list = []
+
+        threshold = gc.get_threshold()
+        gc.set_threshold(1, 1, 1)
+        try:
+            for i in range(10_000):
+                self.assertEqual(T(a=i).copy(), T(a=i))
+        finally:
+            gc.set_threshold(*threshold)
+
     def test_pydantic_validation_strict_structs(self):
         """Test Pydantic validation with strict structs"""
 

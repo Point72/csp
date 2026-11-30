@@ -60,6 +60,11 @@ private:
     //only need to maintain one per DynamicNode, since keys are always added/removed in lockstep
     std::unordered_map<DialectGenericType,INOUT_ELEMID_TYPE> m_dynamicKeyMap;
     std::vector<DialectGenericType>                          m_dynamicElemIdMap;
+
+    //element ids of the trigger basket, for csp.attach().  These can differ from m_dynamicKeyMap: the trigger basket
+    //applies removes and adds in the order they were output, while instances are added before the cycle and removed after it
+    std::unordered_map<DialectGenericType,INOUT_ELEMID_TYPE> m_triggerKeyMap;
+    std::vector<DialectGenericType>                          m_triggerElemIdMap;
 };
 
 }

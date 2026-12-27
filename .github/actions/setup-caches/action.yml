@@ -12,7 +12,7 @@ runs:
   steps:
     # Setup CCache
     - name: Setup ccache
-      uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
       with:
         key: ccache-${{ runner.os }}-${{ runner.arch }}
         append-timestamp: false  # avoid excess caching

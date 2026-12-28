@@ -40,6 +40,10 @@
     {
       "name": "arrow",
       "version": "23.0.1"
+    },
+    {
+      "name": "librdkafka",
+      "version": "2.15.1"
     }
   ],
   "builtin-baseline": "56bb2411609227288b70117ead2c47585ba07713"

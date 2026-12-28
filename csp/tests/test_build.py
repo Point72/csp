@@ -21,7 +21,7 @@ class TestBuild(unittest.TestCase):
             patch.object(
                 subprocess,
                 "check_output",
-                return_value=b"56bb2411609227288b70117ead2c47585ba07713\n",
+                return_value=b"9eec002df1cd109f8f104cd966a763daf9751489\n",
             ),
         ):
             runpy.run_path(setup_path, run_name="csp_setup_test")

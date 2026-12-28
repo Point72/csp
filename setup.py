@@ -39,7 +39,7 @@ elif sys.platform == "win32":
 else:
     VCPKG_TRIPLET = None
 
-VCPKG_SHA = "56bb2411609227288b70117ead2c47585ba07713"
+VCPKG_SHA = "9eec002df1cd109f8f104cd966a763daf9751489"
 
 # This will be used for e.g. the sdist
 if CSP_USE_VCPKG:

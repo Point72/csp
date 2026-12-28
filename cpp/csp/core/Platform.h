@@ -18,21 +18,21 @@
 #define DLL_LOCAL
 
 #ifdef CSPTYPESIMPL_EXPORTS
-#define CSPTYPESIMPL_EXPORT __declspec(dllexport)
+#define CSPTYPESIMPL_EXPORT __declspec( dllexport )
 #else
-#define CSPTYPESIMPL_EXPORT __declspec(dllimport)
+#define CSPTYPESIMPL_EXPORT __declspec( dllimport )
 #endif
 
 #ifdef CSPIMPL_EXPORTS
-#define CSPIMPL_EXPORT __declspec(dllexport)
+#define CSPIMPL_EXPORT __declspec( dllexport )
 #else
-#define CSPIMPL_EXPORT __declspec(dllimport)
+#define CSPIMPL_EXPORT __declspec( dllimport )
 #endif
 
-#define START_PACKED __pragma( pack(push, 1) )
-#define END_PACKED   __pragma( pack(pop))
+#define START_PACKED __pragma( pack( push, 1 ) )
+#define END_PACKED   __pragma( pack( pop ) )
 
-#define NO_INLINE    __declspec(noinline)
+#define NO_INLINE    __declspec( noinline )
 
 inline tm * localtime_r( const time_t * timep, tm * result )
 {
@@ -58,12 +58,12 @@ inline int nanosleep(const timespec* req, timespec* rem)
 #define CSPIMPL_EXPORT
 #define CSPTYPESIMPL_EXPORT
 
-#define DLL_LOCAL __attribute__ ((visibility ("hidden")))
+#define DLL_LOCAL __attribute__ ( ( visibility( "hidden" ) ) )
 
 #define START_PACKED
-#define END_PACKED __attribute__((packed))
+#define END_PACKED __attribute__( ( packed ) )
 
-#define NO_INLINE  __attribute__ ((noinline))
+#define NO_INLINE  __attribute__ ( ( noinline ) )
 
 #endif
 

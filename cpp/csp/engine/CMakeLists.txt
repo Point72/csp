@@ -46,6 +46,7 @@ set(ENGINE_PUBLIC_HEADERS
         PullInputAdapter.h
         PushInputAdapter.h
         PushPullInputAdapter.h
+        PushPullStream.h
         RootEngine.h
         Scheduler.h
         StatusAdapter.h
@@ -75,6 +76,7 @@ set(ENGINE_SOURCE_FILES
         OutputAdapter.cpp
         PendingPushEvents.cpp
         PushPullInputAdapter.cpp
+        PushPullStream.cpp
         RootEngine.cpp
         Scheduler.cpp
         StatusAdapter.cpp

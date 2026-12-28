@@ -45,6 +45,7 @@ class KafkaAdapterManager:
         group_id_prefix: str = "",
         max_threads=4,
         max_queue_size=1000000,
+        max_replay_queue_size=50000,
         auth=False,
         security_protocol="SASL_SSL",
         sasl_kerberos_keytab="",
@@ -67,6 +68,8 @@ class KafkaAdapterManager:
                             set in this case since adapter will always replay from the last consumed offset.
         :param group_id_prefix - ( optional ) when not passing an explicit group_id, a prefix can be supplied that will be use to
                             prefix the UUID generated for the group_id
+        :param max_replay_queue_size - max number of replayed messages buffered per partition before reading from the partition is
+                            paused, which bounds memory when replaying large amounts of data.  0 disables the limit
         """
         if group_id is not None and start_offset is not None:
             raise ValueError("start_offset is not supported when consuming with group_id")
@@ -100,6 +103,7 @@ class KafkaAdapterManager:
         self._properties = {
             "start_offset": start_offset.value if isinstance(start_offset, KafkaStartOffset) else start_offset,
             "max_threads": max_threads,
+            "max_replay_queue_size": max_replay_queue_size,
             "poll_timeout": poll_timeout,
             "rd_kafka_conf_properties": conf_properties,
             "rd_kafka_consumer_conf_properties": consumer_properties,

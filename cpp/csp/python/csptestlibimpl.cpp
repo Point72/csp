@@ -1,6 +1,8 @@
 #include <Python.h>
+#include <csp/engine/AdapterManager.h>
 #include <csp/engine/CppNode.h>
 #include <csp/engine/PushInputAdapter.h>
+#include <csp/engine/PushPullInputAdapter.h>
 #include <csp/python/Conversions.h>
 #include <csp/python/Exception.h>
 #include <csp/python/InitHelper.h>
@@ -10,6 +12,7 @@
 #include <csp/python/PyInputAdapterWrapper.h>
 #include <csp/python/PyObjectPtr.h>
 #include <csp/python/PyOutputAdapterWrapper.h>
+#include <thread>
 
 namespace csp::cppnodes
 {
@@ -367,6 +370,185 @@ REGISTER_TYPE_INIT( &CustomPyPushBatch::PyType,                   "CustomPushBat
 REGISTER_TYPE_INIT( &CallablePyPushInputAdapter_PyObject::PyType, "CallablePyPushInputAdapter" );
 
 REGISTER_INPUT_ADAPTER( _callablepushadapter, callablepypushinputadapter_creator );
+
+namespace pushpull_stream_test
+{
+
+// Feeds keyed PushPullInputAdapters through bounded PushPullStreams.  Like kafka keys on partitions, each adapter is bound to the
+// stream of its first event.  Blocking streams get one producer thread per stream.  Non-blocking streams share a single producer thread that stops pushing to
+// full streams until they drain to half capacity ( like the kafka adapter pausing partitions )
+class StreamTestManager final : public csp::AdapterManager
+{
+public:
+    StreamTestManager( csp::Engine * engine, const Dictionary & properties ) : csp::AdapterManager( engine ),
+                                                                               m_stats( properties.get<DialectGenericType>( "stats" ) ),
+                                                                               m_blocking( properties.get<bool>( "blocking" ) ),
+                                                                               m_running( false ),
+                                                                               m_maxSize( 0 ),
+                                                                               m_fullCount( 0 )
+    {
+        auto capacity = properties.get<int64_t>( "capacity" );
+        auto numStreams = properties.get<int64_t>( "num_streams" );
+        for( int64_t i = 0; i < numStreams; ++i )
+            m_streams.emplace_back( std::make_unique<PushPullStream>( rootEngine(), capacity, m_blocking ) );
+        m_streamEvents.resize( numStreams );
+
+        auto streamIds = properties.get<std::vector<Dictionary::Data>>( "stream_ids" );
+        auto keys      = properties.get<std::vector<Dictionary::Data>>( "keys" );
+        auto times     = properties.get<std::vector<Dictionary::Data>>( "times" );
+        auto values    = properties.get<std::vector<Dictionary::Data>>( "values" );
+        for( size_t i = 0; i < streamIds.size(); ++i )
+            m_streamEvents[ std::get<int64_t>( streamIds[i]._data ) ].push_back( { std::get<std::string>( keys[i]._data ),
+                                                                                  std::get<DateTime>( times[i]._data ),
+                                                                                  std::get<int64_t>( values[i]._data ) } );
+    }
+
+    const char * name() const override { return "PushPullStreamTestManager"; }
+
+    DateTime processNextSimTimeSlice( DateTime time ) override { return DateTime::NONE(); }
+
+    PushPullInputAdapter * getInputAdapter( CspTypePtr & type, PushMode pushMode, const std::string & key, bool adjustOutOfOrderTime )
+    {
+        auto * adapter = engine() -> createOwnedObject<PushPullInputAdapter>( type, pushMode, nullptr, adjustOutOfOrderTime );
+        adapter -> useStream();
+        m_adapters[ key ].push_back( adapter );
+        return adapter;
+    }
+
+    void start( DateTime starttime, DateTime endtime ) override
+    {
+        AdapterManager::start( starttime, endtime );
+        m_running = true;
+        if( m_blocking )
+        {
+            for( size_t i = 0; i < m_streams.size(); ++i )
+                m_threads.emplace_back( [ this, i ]() { produce( { i } ); } );
+        }
+        else
+        {
+            std::vector<size_t> all;
+            for( size_t i = 0; i < m_streams.size(); ++i )
+                all.push_back( i );
+            m_threads.emplace_back( [ this, all ]() { produce( all ); } );
+        }
+
+        for( auto & stream : m_streams )
+            stream -> start();
+    }
+
+    void stop() override
+    {
+        //stopping the streams releases any blocked producers
+        for( auto & stream : m_streams )
+            stream -> stop();
+
+        m_running = false;
+        for( auto & thread : m_threads )
+            thread.join();
+
+        PyObjectPtr stats = PyObjectPtr::own( toPython( m_stats ) );
+        PyObjectPtr maxSize = PyObjectPtr::own( PyLong_FromSize_t( m_maxSize ) );
+        PyObjectPtr fullCount = PyObjectPtr::own( PyLong_FromSize_t( m_fullCount ) );
+        PyObject_SetAttrString( stats.get(), "max_size", maxSize.get() );
+        PyObject_SetAttrString( stats.get(), "full_count", fullCount.get() );
+
+        AdapterManager::stop();
+    }
+
+private:
+    struct Event
+    {
+        std::string key;
+        DateTime    time;
+        int64_t     value;
+    };
+
+    void produce( std::vector<size_t> streamIdxs )
+    {
+        std::vector<size_t> pos( streamIdxs.size(), 0 );
+        std::vector<bool>   paused( streamIdxs.size(), false );
+        size_t remaining = streamIdxs.size();
+        while( m_running && remaining )
+        {
+            for( size_t i = 0; i < streamIdxs.size() && m_running; ++i )
+            {
+                auto & stream = *m_streams[ streamIdxs[i] ];
+                auto & events = m_streamEvents[ streamIdxs[i] ];
+                if( pos[i] > events.size() )
+                    continue;
+
+                if( paused[i] )
+                {
+                    if( stream.size() > stream.capacity() / 2 )
+                        continue;
+                    paused[i] = false;
+                }
+
+                if( pos[i] == events.size() )
+                {
+                    stream.flagReplayComplete();
+                    ++pos[i];
+                    --remaining;
+                    continue;
+                }
+
+                auto & event = events[ pos[i]++ ];
+                for( auto * adapter : m_adapters[ event.key ] )
+                {
+                    if( !adapter -> stream() )
+                        adapter -> setStream( &stream );
+                    adapter -> pushTick( false, event.time, int64_t( event.value ) );
+                }
+
+                size_t size = stream.size();
+                size_t prevMax = m_maxSize;
+                while( size > prevMax && !m_maxSize.compare_exchange_weak( prevMax, size ) )
+                {}
+
+                if( stream.full() )
+                {
+                    ++m_fullCount;
+                    paused[i] = !m_blocking;
+                }
+            }
+        }
+    }
+
+    using Adapters = std::unordered_map<std::string, std::vector<PushPullInputAdapter *>>;
+
+    DialectGenericType                           m_stats;
+    bool                                         m_blocking;
+    std::atomic<bool>                            m_running;
+    std::vector<std::unique_ptr<PushPullStream>> m_streams;
+    std::vector<std::vector<Event>>              m_streamEvents;
+    Adapters                                     m_adapters;
+    std::vector<std::thread>                     m_threads;
+    std::atomic<size_t>                          m_maxSize;
+    std::atomic<size_t>                          m_fullCount;
+};
+
+static csp::AdapterManager * create_stream_test_manager( PyEngine * engine, const Dictionary & properties )
+{
+    return engine -> engine() -> createOwnedObject<StreamTestManager>( properties );
+}
+
+static InputAdapter * create_stream_test_adapter( csp::AdapterManager * manager, PyEngine * pyengine, PyObject * pyType, PushMode pushMode, PyObject * args )
+{
+    PyObject * type;
+    PyObject * pyProperties;
+    if( !PyArg_ParseTuple( args, "O!O!", &PyType_Type, &type, &PyDict_Type, &pyProperties ) )
+        CSP_THROW( PythonPassthrough, "" );
+
+    auto & cspType = pyTypeAsCspType( pyType );
+    auto properties = fromPython<Dictionary>( pyProperties );
+    return static_cast<StreamTestManager *>( manager ) -> getInputAdapter( cspType, pushMode, properties.get<std::string>( "key" ),
+                                                                           properties.get<bool>( "adjust_out_of_order_time" ) );
+}
+
+REGISTER_ADAPTER_MANAGER( _pushpull_stream_test_manager, create_stream_test_manager );
+REGISTER_INPUT_ADAPTER( _pushpull_stream_test_adapter, create_stream_test_adapter );
+
+}
 
 }
 

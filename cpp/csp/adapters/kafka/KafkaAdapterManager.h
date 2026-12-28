@@ -6,6 +6,7 @@
 #include <csp/engine/AdapterManager.h>
 #include <csp/engine/Dictionary.h>
 #include <csp/engine/PushInputAdapter.h>
+#include <csp/engine/PushPullStream.h>
 #include <librdkafka/rdkafkacpp.h>
 #include <atomic>
 #include <string>
@@ -76,7 +77,10 @@ public:
     void forceShutdown( const std::string & err );
 
     void markConsumerReplayDone( KafkaConsumer * consumer, const std::string & topic );
-    void onMessage( RdKafka::Message * msg ) const;
+    void markPartitionReplayDone( const std::string & topic, int32_t partition );
+
+    //returns the replay stream the message was pushed to, if any
+    PushPullStream * onMessage( RdKafka::Message * msg ) const;
     
 private:
 
@@ -99,6 +103,8 @@ private:
         SubscriberMap      subscribers;
         KafkaSubscriber *  wildcardSubscriber = nullptr;
         std::atomic<bool>  flaggedReplayComplete = false;
+        //one bounded replay stream per partition, indexed by partition
+        std::vector<std::unique_ptr<PushPullStream>> streams;
 
         void addSubscriber( KafkaConsumer * consumer, const std::string & key, KafkaSubscriber * subscriber );        
         void markConsumerReplayDone( KafkaConsumer * consumer );
@@ -123,6 +129,7 @@ private:
 
     int                                        m_pollTimeoutMs;
     size_t                                     m_maxThreads;
+    size_t                                     m_maxReplayQueueSize; //max replay events buffered per partition stream
     size_t                                     m_consumerIdx;
 
     std::unique_ptr<RdKafka::EventCb>          m_eventCb;

@@ -18,6 +18,28 @@ DynamicNode::DynamicNode( Engine * engine, const std::string & name,
 {
     //input 0 is always the dynamic basket trigger, we can create that here
     initInputBasket( 0, 0, true );
+
+    static_cast<DynamicInputBasketInfo *>( inputBasket( 0 ) ) -> setChangeCallback(
+        [this]( const DialectGenericType & key, bool added, int64_t elemId, int64_t replaceId )
+        {
+            if( added )
+            {
+                //elements are always added at the end
+                m_triggerKeyMap[ key ] = elemId;
+                m_triggerElemIdMap.emplace_back( key );
+                return;
+            }
+
+            m_triggerKeyMap.erase( key );
+            //the last element takes the place of the removed one
+            if( replaceId >= 0 )
+            {
+                auto replacedKey = m_triggerElemIdMap[ replaceId ];
+                m_triggerKeyMap[ replacedKey ] = elemId;
+                m_triggerElemIdMap[ elemId ] = replacedKey;
+            }
+            m_triggerElemIdMap.pop_back();
+        } );
 }
 
 DynamicNode::~DynamicNode()
@@ -99,8 +121,8 @@ void DynamicNode::executeImpl()
 
 int64_t DynamicNode::elemId( const DialectGenericType & key )
 {
-    auto it = m_dynamicKeyMap.find( key );
-    return it == m_dynamicKeyMap.end() ? InputId::ELEM_ID_NONE : it -> second;
+    auto it = m_triggerKeyMap.find( key );
+    return it == m_triggerKeyMap.end() ? InputId::ELEM_ID_NONE : it -> second;
 }
 
 void DynamicNode::addDynamicInstance( const DialectGenericType & key )

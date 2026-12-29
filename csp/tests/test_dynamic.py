@@ -376,6 +376,44 @@ class TestDynamic(unittest.TestCase):
             for tick in v:
                 self.assertEqual(tick[1].key, k)
 
+    def test_attach_remove_and_add_same_cycle(self):
+        @csp.node
+        def trigger(ops: ts[List[str]]) -> csp.DynamicBasket[str, str]:
+            if csp.ticked(ops):
+                for op in ops:
+                    if op.startswith("-"):
+                        csp.remove_dynamic_key(op[1:])
+                    else:
+                        csp.output({op: f"{op}{csp.num_ticks(ops)}"})
+
+        @csp.node
+        def tag(key: str, x: ts[str]) -> ts[str]:
+            if csp.ticked(x):
+                return f"{key}:{x}"
+
+        @csp.node
+        def ticked(x: csp.DynamicBasket[str, str]) -> ts[Dict[str, str]]:
+            if csp.ticked(x):
+                return dict(x.tickeditems())
+
+        def g():
+            ops = csp.curve(
+                List[str],
+                [
+                    (timedelta(seconds=0), ["A", "B", "C"]),
+                    (timedelta(seconds=1), ["-A", "D"]),
+                    (timedelta(seconds=2), ["E", "-B"]),
+                ],
+            )
+            out = csp.dynamic(trigger(ops), tag, csp.snapkey(), csp.attach())
+            csp.add_graph_output("o", ticked(out))
+
+        res = csp.run(g, starttime=datetime(2021, 6, 22), endtime=timedelta(seconds=10))
+        self.assertEqual(
+            [v for _, v in res["o"]],
+            [{"A": "A:A1", "B": "B:B1", "C": "C:C1"}, {"D": "D:D2"}, {"E": "E:E3"}],
+        )
+
     def test_nested_dynamics(self):
         @csp.graph
         def dyn_graph_inner(parent_key: str, key: str, x: ts[int]) -> ts[DynData]:

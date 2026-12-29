@@ -62,8 +62,15 @@ public:
             if( rc )
                 CSP_THROW( RuntimeException, "Failed to get kafka offsets for starttime " << m_startTime << ": " << RdKafka::err2str( rc ) );
 
-            //make sure we dont inherit any pauses from a previous assignment
+            //make sure we dont inherit any pauses from a previous assignment, a partition left paused would stall the replay.
+            //Errors are reported per partition
             consumer -> resume( partitions );
+            for( auto * partition : partitions )
+            {
+                if( partition -> err() )
+                    CSP_THROW( RuntimeException, "Failed to resume kafka partition " << partition -> topic() << " [" << partition -> partition() << "]: "
+                               << RdKafka::err2str( partition -> err() ) );
+            }
 
             consumer -> commitSync( partitions );
         }

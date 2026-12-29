@@ -62,10 +62,10 @@ void KafkaSubscriber::flagReplayComplete()
         adapter -> flagReplayComplete();
 }
 
-void KafkaSubscriber::useStreams()
+void KafkaSubscriber::enableStreams()
 {
     for( auto & adapter : m_adapters )
-        adapter -> useStream();
+        adapter -> enableStream();
 }
 
 }

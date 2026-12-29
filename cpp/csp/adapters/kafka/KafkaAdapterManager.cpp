@@ -198,7 +198,7 @@ void KafkaAdapterManager::start( DateTime starttime, DateTime endtime )
             for( auto &[_,subscribers] : topicData.subscribers )
             {
                 for( auto * subscriber : subscribers )
-                    subscriber -> useStreams();
+                    subscriber -> enableStreams();
             }
         }
     }

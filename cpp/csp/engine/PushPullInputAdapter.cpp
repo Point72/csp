@@ -10,7 +10,7 @@ PushPullInputAdapter::PushPullInputAdapter( Engine *engine, CspTypePtr &type, Pu
               m_tailEvent(nullptr),
               m_notifiedEndOfPull(false),
               m_adjustOutOfOrderTime(adjustOutOfOrderTime),
-              m_useStream(false)
+              m_streamEnabled(false)
 {
 }
 
@@ -21,7 +21,7 @@ PushPullInputAdapter::~PushPullInputAdapter()
 void PushPullInputAdapter::start( DateTime start, DateTime end )
 {
     //adapters fed by a stream get all of their replay data through the stream
-    if( m_useStream )
+    if( m_streamEnabled )
         return;
 
     auto * nextEvent = nextPullEvent();
@@ -31,7 +31,7 @@ void PushPullInputAdapter::start( DateTime start, DateTime end )
 
 void PushPullInputAdapter::stop()
 {
-    if( m_useStream )
+    if( m_streamEnabled )
         return;
 
     rootEngine() -> cancelCallback( m_timerHandle );
@@ -74,13 +74,18 @@ bool PushPullInputAdapter::processNextPullEvent( PushPullEvent *& nextEvent )
     return true;
 }
 
-void PushPullInputAdapter::useStream( PushPullStream * stream )
+void PushPullInputAdapter::setStream( PushPullStream * stream )
+{
+    m_stream = stream;
+    m_streamEnabled = true;
+}
+
+void PushPullInputAdapter::enableStream()
 {
     if( started() )
-        CSP_THROW( RuntimeException, "PushPullInputAdapter::useStream must be called before the adapter is started" );
+        CSP_THROW( RuntimeException, "PushPullInputAdapter::enableStream must be called before the adapter is started" );
 
-    m_useStream = true;
-    m_stream = stream;
+    m_streamEnabled = true;
 }
 
 bool PushPullInputAdapter::consumePullEvent( PushPullEvent * event )

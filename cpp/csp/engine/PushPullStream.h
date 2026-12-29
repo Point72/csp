@@ -25,8 +25,8 @@ ahead one event on the stream rather than per adapter, which lets the stream que
 when it is empty, and producers only block when it is full.  
 
 Usage:
-  - call adapter -> useStream( &stream ) on every adapter the stream feeds before the engine starts.  If the stream isnt known until
-    data arrives ( ie kafka keys ), call adapter -> useStream() before start and adapter -> setStream( &stream ) from the producer
+  - call adapter -> setStream( &stream ) on every adapter the stream feeds before the engine starts.  If the stream isnt known until
+    data arrives ( ie kafka keys ), call adapter -> enableStream() before start instead and setStream( &stream ) from the producer
     thread before the adapter's first replay tick
   - the owner of the stream calls start() / stop() from the engine thread, typically from its adapter or adapter manager start / stop.
     start() should be called once the producer is running since it waits for the first event.  stop() frees any queued events, so

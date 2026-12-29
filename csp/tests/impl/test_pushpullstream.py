@@ -19,7 +19,8 @@ class StreamTestManager:
     """Feeds keyed PushPullInputAdapters through bounded PushPullStreams, each key is bound to the stream of its first event.
     events are ( stream_id, key, time, value )"""
 
-    def __init__(self, num_streams, capacity, blocking, events, stats):
+    def __init__(self, num_streams, capacity, blocking, events, stats, bind_at_start=False):
+        self.bind_at_start = bind_at_start
         self.num_streams = num_streams
         self.capacity = capacity
         self.blocking = blocking
@@ -56,10 +57,16 @@ class StreamTestManagerImpl(AdapterManagerImpl):
         return None
 
     def start(self, starttime, endtime):
-        # streams are bound on the first event of each key, like kafka keys on partitions
-        for adapters in self._adapters.values():
+        # streams are either set before start, or bound on the first event of each key like kafka keys on partitions
+        key_streams = {}
+        for stream_id, key, _, _ in self._rep.events:
+            key_streams.setdefault(key, stream_id)
+        for key, adapters in self._adapters.items():
             for adapter in adapters:
-                adapter.use_stream()
+                if self._rep.bind_at_start and key in key_streams:
+                    adapter.set_stream(self._streams[key_streams[key]])
+                else:
+                    adapter.enable_stream()
 
         self._running = True
         stream_ids = list(range(len(self._streams)))
@@ -118,7 +125,7 @@ class StreamTestManagerImpl(AdapterManagerImpl):
                 key, t, v = events[pos[i]]
                 pos[i] += 1
                 for adapter in self._adapters.get(key, []):
-                    if key not in bound:
+                    if key not in bound and not self._rep.bind_at_start:
                         adapter.set_stream(stream)
                     adapter.push_tick(False, t, v)
                 bound.add(key)
@@ -153,11 +160,13 @@ def slow(x: ts[int]) -> ts[int]:
     return x
 
 
-def run_streams(events, keys, num_streams, capacity, blocking, push_mode=PushMode.NON_COLLAPSING, endtime=None):
+def run_streams(
+    events, keys, num_streams, capacity, blocking, push_mode=PushMode.NON_COLLAPSING, endtime=None, bind_at_start=False
+):
     stats = Stats()
 
     def graph():
-        mgr = StreamTestManager(num_streams, capacity, blocking, events, stats)
+        mgr = StreamTestManager(num_streams, capacity, blocking, events, stats, bind_at_start)
         for key in keys:
             csp.add_graph_output(key, slow(mgr.subscribe(key, push_mode)))
 
@@ -198,6 +207,15 @@ class TestPushPullStream(unittest.TestCase):
         self._check(res, events, ["a", "b", "c", "d"])
         self.assertLessEqual(stats.max_size, 3)
         self.assertGreater(stats.full_count, 0)
+
+    def test_set_stream_before_start(self):
+        """setting the stream before start doesnt need enable_stream"""
+        events = self._skewed_events()
+        res, stats = run_streams(
+            events, ["a", "b", "c", "d"], num_streams=3, capacity=3, blocking=True, bind_at_start=True
+        )
+        self._check(res, events, ["a", "b", "c", "d"])
+        self.assertLessEqual(stats.max_size, 3)
 
     def test_out_of_order_stream(self):
         """out of order times within a stream throw"""
@@ -242,13 +260,13 @@ class TestPushPullStream(unittest.TestCase):
         self.assertEqual(res["a"], [(START + timedelta(seconds=1), 1)])
         self.assertEqual(res["b"], [])
 
-    def test_use_stream_from_init_raises(self):
+    def test_enable_stream_from_init_raises(self):
         class BadAdapter(PushPullInputAdapter):
             def __init__(self, typ):
-                self.use_stream()
+                self.enable_stream()
 
         bad_adapter = py_pushpull_adapter_def("bad_adapter", BadAdapter, ts["T"], typ="T")
-        with self.assertRaisesRegex(RuntimeError, "use_stream can not be called from __init__"):
+        with self.assertRaisesRegex(RuntimeError, "enable_stream can not be called from __init__"):
             csp.run(bad_adapter(int), starttime=START, endtime=timedelta(seconds=1))
 
 

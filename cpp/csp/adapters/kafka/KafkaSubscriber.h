@@ -20,7 +20,7 @@ public:
 
     void onMessage( RdKafka::Message* message, bool live, PushPullStream * stream );
     void flagReplayComplete();
-    void useStreams();
+    void enableStreams();
 
 private:
     using Adapters = std::vector<KafkaInputAdapter *>;

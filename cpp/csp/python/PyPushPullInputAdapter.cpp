@@ -158,9 +158,8 @@ public:
     //sets the stream from its python object, keeping a reference so it stays alive while the adapter uses it
     void setStream( PyPushPullStream_PyObject * pyStream )
     {
-        PushPullInputAdapter::setStream( pyStream ? pyStream -> stream : nullptr );
-        if( pyStream )
-            m_pyStream = PyObjectPtr::incref( ( PyObject * ) pyStream );
+        PushPullInputAdapter::setStream( pyStream -> stream );
+        m_pyStream = PyObjectPtr::incref( ( PyObject * ) pyStream );
     }
 
 protected:
@@ -237,19 +236,14 @@ struct PyPushPullInputAdapter_PyObject
         CSP_RETURN_NONE;
     }
 
-    static PyObject * useStream( PyPushPullInputAdapter_PyObject * self, PyObject * args )
+    static PyObject * enableStream( PyPushPullInputAdapter_PyObject * self )
     {
         CSP_BEGIN_METHOD;
-        PyObject * pyStream = nullptr;
-        if( !PyArg_ParseTuple( args, "|O!", &PyPushPullStream_PyObject::PyType, &pyStream ) )
-            CSP_THROW( PythonPassthrough, "" );
-
         //the c++ adapter is only created after the python object is constructed
         if( !self -> adapter )
-            CSP_THROW( RuntimeException, "use_stream can not be called from __init__, call it from start()" );
+            CSP_THROW( RuntimeException, "enable_stream can not be called from __init__, call it from start()" );
 
-        self -> adapter -> useStream();
-        self -> adapter -> setStream( ( PyPushPullStream_PyObject * ) pyStream );
+        self -> adapter -> enableStream();
         CSP_RETURN_NONE;
     }
 
@@ -282,8 +276,8 @@ static PyMethodDef PyPushPullInputAdapter_PyObject_methods[] = {
     { "push_tick",              (PyCFunction) PyPushPullInputAdapter_PyObject::pushTick, METH_VARARGS, "push new tick" },
     { "flag_replay_complete",   (PyCFunction) PyPushPullInputAdapter_PyObject::flagReplayComplete, METH_VARARGS, "finish replay ticks" },
     { "shutdown_engine",        (PyCFunction) PyPushPullInputAdapter_PyObject::shutdown_engine, METH_O, "shutdown engine" },
-    { "use_stream",             (PyCFunction) PyPushPullInputAdapter_PyObject::useStream, METH_VARARGS, "get replay data through a PushPullStream" },
-    { "set_stream",             (PyCFunction) PyPushPullInputAdapter_PyObject::setStream, METH_O, "set the PushPullStream after use_stream()" },
+    { "enable_stream",          (PyCFunction) PyPushPullInputAdapter_PyObject::enableStream, METH_NOARGS, "get replay data through a PushPullStream ( use if stream can only be set after start )" },
+    { "set_stream",             (PyCFunction) PyPushPullInputAdapter_PyObject::setStream, METH_O, "set the PushPullStream feeding this adapter" },
     {NULL}
 };
 

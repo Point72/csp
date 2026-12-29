@@ -25,11 +25,13 @@ public:
 
     void flagReplayComplete();
 
-    //Opt in to getting replay data through a PushPullStream rather than the engine's shared replay queue, must be called before start.
-    //stream can be left null if it isnt known yet and bound later with setStream from the producer thread before the first replay tick
-    void useStream( PushPullStream * stream = nullptr );
-    void setStream( PushPullStream * stream ) { m_stream = stream; }
-    PushPullStream * stream() const           { return m_stream; }
+    //Set the PushPullStream feeding this adapter, rather than the engine's shared replay queue.  Setting it before start is all that's needed.
+    //If the stream isnt known until data arrives, call enableStream() before start and setStream later from the producer thread before
+    //the adapter's first replay tick
+    void setStream( PushPullStream * stream );
+    void enableStream();
+    
+    PushPullStream * stream() const { return m_stream; }
 
     void start( DateTime start, DateTime end ) override;
     void stop() override;
@@ -71,7 +73,7 @@ private:
     PushPullEvent   * m_tailEvent;
     bool              m_notifiedEndOfPull; //flagged when we're done pushing pull values
     bool              m_adjustOutOfOrderTime;
-    bool              m_useStream;
+    bool              m_streamEnabled;
 };
 
 inline void PushPullInputAdapter::flagReplayComplete()
@@ -80,7 +82,7 @@ inline void PushPullInputAdapter::flagReplayComplete()
     {
         m_notifiedEndOfPull = true;
         //adapters fed by streams dont use the engine replay queue
-        if( !m_useStream )
+        if( !m_streamEnabled )
         {
             auto * replayCompleteEvent = new PushPullEvent( this, DateTime::NONE() );
             rootEngine() -> pushPullEventQueue().push( replayCompleteEvent );
@@ -104,11 +106,11 @@ inline void PushPullInputAdapter::pushTick( bool live, DateTime time, T &&value,
         if( m_notifiedEndOfPull ) [[unlikely]]
             CSP_THROW( RuntimeException, "PushPullInputAdapter tried to push a sim tick after live tick" );
 
-        if( m_useStream && !m_stream ) [[unlikely]]
+        if( m_streamEnabled && !m_stream ) [[unlikely]]
             CSP_THROW( RuntimeException, "PushPullInputAdapter tried to push a sim tick before its PushPullStream was set" );
 
         PushPullEvent * event = new TypedPushPullEvent<T>( this, time, std::forward<T>(value) );
-        if( m_useStream )
+        if( m_streamEnabled )
         {
             if( !m_stream -> push( event ) )
                 delete static_cast<TypedPushPullEvent<T> *>( event );

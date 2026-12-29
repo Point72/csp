@@ -10,6 +10,110 @@
 namespace csp::python
 {
 
+//Releases the GIL whenever the stream has to wait, on the engine thread for the next event or on a producer thread while full
+class PyPushPullStream final : public PushPullStream
+{
+public:
+    using PushPullStream::PushPullStream;
+
+protected:
+    PushPullEvent * nextEvent() override
+    {
+        ReleaseGIL release;
+        return PushPullStream::nextEvent();
+    }
+
+    void waitWhileFull() override
+    {
+        ReleaseGIL release;
+        PushPullStream::waitWhileFull();
+    }
+};
+
+struct PyPushPullStream_PyObject
+{
+    PyObject_HEAD
+    PyPushPullStream * stream;
+
+    static int init( PyPushPullStream_PyObject * self, PyObject * args, PyObject * kwargs )
+    {
+        CSP_BEGIN_METHOD;
+        static const char * kwlist[] = { "engine", "capacity", "blocking", nullptr };
+        PyObject * pyengine;
+        Py_ssize_t capacity;
+        int blocking = 1;
+        if( !PyArg_ParseTupleAndKeywords( args, kwargs, "O!n|p", ( char ** ) kwlist, &PyEngine::PyType, &pyengine, &capacity, &blocking ) )
+            CSP_THROW( PythonPassthrough, "" );
+
+        if( capacity <= 0 )
+            CSP_THROW( ValueError, "PushPullStream capacity must be greater than 0" );
+
+        delete self -> stream;
+        self -> stream = new PyPushPullStream( ( ( PyEngine * ) pyengine ) -> rootEngine(), capacity, blocking );
+        CSP_RETURN_INT;
+    }
+
+    static void dealloc( PyPushPullStream_PyObject * self )
+    {
+        delete self -> stream;
+        Py_TYPE( self ) -> tp_free( self );
+    }
+
+    static PyObject * start( PyPushPullStream_PyObject * self )
+    {
+        CSP_BEGIN_METHOD;
+        self -> stream -> start();
+        CSP_RETURN_NONE;
+    }
+
+    static PyObject * stop( PyPushPullStream_PyObject * self )
+    {
+        CSP_BEGIN_METHOD;
+        self -> stream -> stop();
+        CSP_RETURN_NONE;
+    }
+
+    static PyObject * flagReplayComplete( PyPushPullStream_PyObject * self )
+    {
+        CSP_BEGIN_METHOD;
+        self -> stream -> flagReplayComplete();
+        CSP_RETURN_NONE;
+    }
+
+    static PyObject * full( PyPushPullStream_PyObject * self )
+    {
+        return toPython( self -> stream -> full() );
+    }
+
+    static PyObject * size( PyPushPullStream_PyObject * self )
+    {
+        return toPython( ( uint64_t ) self -> stream -> size() );
+    }
+
+    static PyTypeObject PyType;
+};
+
+static PyMethodDef PyPushPullStream_PyObject_methods[] = {
+    { "start",                ( PyCFunction ) PyPushPullStream_PyObject::start,              METH_NOARGS, "start the stream, waits for the first event" },
+    { "stop",                 ( PyCFunction ) PyPushPullStream_PyObject::stop,               METH_NOARGS, "stop the stream, releases blocked producers" },
+    { "flag_replay_complete", ( PyCFunction ) PyPushPullStream_PyObject::flagReplayComplete, METH_NOARGS, "no more replay events will be pushed" },
+    { "full",                 ( PyCFunction ) PyPushPullStream_PyObject::full,               METH_NOARGS, "true if the stream is at capacity" },
+    { "size",                 ( PyCFunction ) PyPushPullStream_PyObject::size,               METH_NOARGS, "number of events in the stream" },
+    {NULL}
+};
+
+PyTypeObject PyPushPullStream_PyObject::PyType = {
+    .ob_base = PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_cspimpl.PushPullStream",
+    .tp_basicsize = sizeof(PyPushPullStream_PyObject),
+    .tp_dealloc = ( destructor ) PyPushPullStream_PyObject::dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_doc = "bounded time ordered stream of replay data feeding PushPullInputAdapters",
+    .tp_methods = PyPushPullStream_PyObject_methods,
+    .tp_init = ( initproc ) PyPushPullStream_PyObject::init,
+    .tp_new = PyType_GenericNew,
+};
+
 class PyPushPullInputAdapter : public PushPullInputAdapter
 {
 public:
@@ -51,9 +155,18 @@ public:
 
     virtual void pushPyTick( bool live, PyObject * time, PyObject * value, PushBatch * batch ) = 0;
 
+    //sets the stream from its python object, keeping a reference so it stays alive while the adapter uses it
+    void setStream( PyPushPullStream_PyObject * pyStream )
+    {
+        PushPullInputAdapter::setStream( pyStream ? pyStream -> stream : nullptr );
+        if( pyStream )
+            m_pyStream = PyObjectPtr::incref( ( PyObject * ) pyStream );
+    }
+
 protected:
     PyObjectPtr m_pyadapter;
     PyObjectPtr m_pyType;
+    PyObjectPtr m_pyStream;
 };
 
 template<typename T>
@@ -124,6 +237,35 @@ struct PyPushPullInputAdapter_PyObject
         CSP_RETURN_NONE;
     }
 
+    static PyObject * useStream( PyPushPullInputAdapter_PyObject * self, PyObject * args )
+    {
+        CSP_BEGIN_METHOD;
+        PyObject * pyStream = nullptr;
+        if( !PyArg_ParseTuple( args, "|O!", &PyPushPullStream_PyObject::PyType, &pyStream ) )
+            CSP_THROW( PythonPassthrough, "" );
+
+        //the c++ adapter is only created after the python object is constructed
+        if( !self -> adapter )
+            CSP_THROW( RuntimeException, "use_stream can not be called from __init__, call it from start()" );
+
+        self -> adapter -> useStream();
+        self -> adapter -> setStream( ( PyPushPullStream_PyObject * ) pyStream );
+        CSP_RETURN_NONE;
+    }
+
+    static PyObject * setStream( PyPushPullInputAdapter_PyObject * self, PyObject * pyStream )
+    {
+        CSP_BEGIN_METHOD;
+        if( Py_TYPE( pyStream ) != &PyPushPullStream_PyObject::PyType )
+            CSP_THROW( TypeError, "set_stream expected PushPullStream, got " << Py_TYPE( pyStream ) -> tp_name );
+
+        if( !self -> adapter )
+            CSP_THROW( RuntimeException, "set_stream can not be called from __init__" );
+
+        self -> adapter -> setStream( ( PyPushPullStream_PyObject * ) pyStream );
+        CSP_RETURN_NONE;
+    }
+
     static PyObject * shutdown_engine( PyPushPullInputAdapter_PyObject * self, PyObject * pyException )
     {
         CSP_BEGIN_METHOD;
@@ -140,6 +282,8 @@ static PyMethodDef PyPushPullInputAdapter_PyObject_methods[] = {
     { "push_tick",              (PyCFunction) PyPushPullInputAdapter_PyObject::pushTick, METH_VARARGS, "push new tick" },
     { "flag_replay_complete",   (PyCFunction) PyPushPullInputAdapter_PyObject::flagReplayComplete, METH_VARARGS, "finish replay ticks" },
     { "shutdown_engine",        (PyCFunction) PyPushPullInputAdapter_PyObject::shutdown_engine, METH_O, "shutdown engine" },
+    { "use_stream",             (PyCFunction) PyPushPullInputAdapter_PyObject::useStream, METH_VARARGS, "get replay data through a PushPullStream" },
+    { "set_stream",             (PyCFunction) PyPushPullInputAdapter_PyObject::setStream, METH_O, "set the PushPullStream after use_stream()" },
     {NULL}
 };
 
@@ -220,6 +364,7 @@ static InputAdapter * pypushpullinputadapter_creator( csp::AdapterManager * mana
 }
 
 REGISTER_TYPE_INIT( &PyPushPullInputAdapter_PyObject::PyType, "PyPushPullInputAdapter" );
+REGISTER_TYPE_INIT( &PyPushPullStream_PyObject::PyType, "PushPullStream" );
 REGISTER_INPUT_ADAPTER( _pushpulladapter, pypushpullinputadapter_creator );
 
 }

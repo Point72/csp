@@ -1,16 +1,18 @@
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta
 
 import csp
 from csp import PushMode, ts
-from csp.impl.wiring import input_adapter_def
-from csp.lib import _csptestlibimpl
+from csp.impl.adaptermanager import AdapterManagerImpl
+from csp.impl.pushpulladapter import PushPullInputAdapter, PushPullStream
+from csp.impl.wiring import py_pushpull_adapter_def
 
 
 class Stats:
-    max_size = None
-    full_count = None
+    max_size = 0
+    full_count = 0
 
 
 class StreamTestManager:
@@ -18,32 +20,127 @@ class StreamTestManager:
     events are ( stream_id, key, time, value )"""
 
     def __init__(self, num_streams, capacity, blocking, events, stats):
-        self._properties = {
-            "num_streams": num_streams,
-            "capacity": capacity,
-            "blocking": blocking,
-            "stream_ids": [e[0] for e in events],
-            "keys": [e[1] for e in events],
-            "times": [e[2] for e in events],
-            "values": [e[3] for e in events],
-            "stats": stats,
-        }
+        self.num_streams = num_streams
+        self.capacity = capacity
+        self.blocking = blocking
+        self.events = events
+        self.stats = stats
 
-    def subscribe(self, key, push_mode=PushMode.NON_COLLAPSING, adjust_out_of_order_time=False):
-        properties = {"key": key, "adjust_out_of_order_time": adjust_out_of_order_time}
-        return _stream_test_adapter_def(self, int, properties, push_mode=push_mode)
+    def subscribe(self, key, push_mode=PushMode.NON_COLLAPSING):
+        return _stream_test_adapter(self, int, key, push_mode=push_mode)
 
     def _create(self, engine, memo):
-        return _csptestlibimpl._pushpull_stream_test_manager(engine, self._properties)
+        return StreamTestManagerImpl(engine, self)
 
 
-_stream_test_adapter_def = input_adapter_def(
-    "stream_test_adapter",
-    _csptestlibimpl._pushpull_stream_test_adapter,
-    ts["T"],
-    StreamTestManager,
-    typ="T",
-    properties=dict,
+class StreamTestManagerImpl(AdapterManagerImpl):
+    """Blocking streams get one producer thread per stream.  Non-blocking streams share a single producer thread that stops
+    pushing to full streams until they drain to half capacity ( like the kafka adapter pausing partitions )"""
+
+    def __init__(self, engine, rep):
+        super().__init__(engine)
+        self._rep = rep
+        self._streams = [PushPullStream(engine, rep.capacity, rep.blocking) for _ in range(rep.num_streams)]
+        self._stream_events = [[] for _ in range(rep.num_streams)]
+        for stream_id, key, t, v in rep.events:
+            self._stream_events[stream_id].append((key, t, v))
+        self._adapters = {}
+        self._threads = []
+        self._running = False
+        self._exc = None
+
+    def register(self, key, adapter):
+        self._adapters.setdefault(key, []).append(adapter)
+
+    def process_next_sim_timeslice(self, now):
+        return None
+
+    def start(self, starttime, endtime):
+        # streams are bound on the first event of each key, like kafka keys on partitions
+        for adapters in self._adapters.values():
+            for adapter in adapters:
+                adapter.use_stream()
+
+        self._running = True
+        stream_ids = list(range(len(self._streams)))
+        groups = [[i] for i in stream_ids] if self._rep.blocking else [stream_ids]
+        for group in groups:
+            thread = threading.Thread(target=self._run, args=(group,))
+            thread.start()
+            self._threads.append(thread)
+
+        # waits for each stream's first event, so needs to happen after producers start
+        for stream in self._streams:
+            stream.start()
+
+    def stop(self):
+        # stopping the streams releases any blocked producers
+        for stream in self._streams:
+            stream.stop()
+
+        self._running = False
+        for thread in self._threads:
+            thread.join()
+
+        if self._exc:
+            raise self._exc
+
+    def _run(self, stream_ids):
+        try:
+            self._produce(stream_ids)
+        except Exception as exc:
+            self._exc = exc
+
+    def _produce(self, stream_ids):
+        stats = self._rep.stats
+        pos = {i: 0 for i in stream_ids}
+        paused = set()
+        remaining = set(stream_ids)
+        bound = set()
+        while self._running and remaining:
+            progressed = False
+            for i in stream_ids:
+                if i not in remaining:
+                    continue
+
+                stream = self._streams[i]
+                if i in paused:
+                    if stream.size() > self._rep.capacity // 2:
+                        continue
+                    paused.discard(i)
+
+                events = self._stream_events[i]
+                if pos[i] == len(events):
+                    stream.flag_replay_complete()
+                    remaining.discard(i)
+                    continue
+
+                key, t, v = events[pos[i]]
+                pos[i] += 1
+                for adapter in self._adapters.get(key, []):
+                    if key not in bound:
+                        adapter.set_stream(stream)
+                    adapter.push_tick(False, t, v)
+                bound.add(key)
+                progressed = True
+
+                stats.max_size = max(stats.max_size, stream.size())
+                if stream.full():
+                    stats.full_count += 1
+                    if not self._rep.blocking:
+                        paused.add(i)
+
+            if not progressed:
+                time.sleep(0.0001)
+
+
+class StreamTestAdapter(PushPullInputAdapter):
+    def __init__(self, mgr_impl, typ, key):
+        mgr_impl.register(key, self)
+
+
+_stream_test_adapter = py_pushpull_adapter_def(
+    "stream_test_adapter", StreamTestAdapter, ts["T"], StreamTestManager, typ="T", key=str
 )
 
 START = datetime(2024, 1, 1)
@@ -56,22 +153,13 @@ def slow(x: ts[int]) -> ts[int]:
     return x
 
 
-def run_streams(
-    events,
-    keys,
-    num_streams,
-    capacity,
-    blocking,
-    push_mode=PushMode.NON_COLLAPSING,
-    endtime=None,
-    adjust_out_of_order_time=False,
-):
+def run_streams(events, keys, num_streams, capacity, blocking, push_mode=PushMode.NON_COLLAPSING, endtime=None):
     stats = Stats()
 
     def graph():
         mgr = StreamTestManager(num_streams, capacity, blocking, events, stats)
         for key in keys:
-            csp.add_graph_output(key, slow(mgr.subscribe(key, push_mode, adjust_out_of_order_time)))
+            csp.add_graph_output(key, slow(mgr.subscribe(key, push_mode)))
 
     res = csp.run(graph, starttime=START, endtime=endtime or timedelta(days=1))
     return res, stats
@@ -112,7 +200,7 @@ class TestPushPullStream(unittest.TestCase):
         self.assertGreater(stats.full_count, 0)
 
     def test_out_of_order_stream(self):
-        """out of order times within a stream throw, unless adjust_out_of_order_time moves them up to engine time"""
+        """out of order times within a stream throw"""
         events = [
             (0, "a", START + timedelta(seconds=2), 1),
             (0, "b", START + timedelta(seconds=1), 2),
@@ -120,12 +208,6 @@ class TestPushPullStream(unittest.TestCase):
         ]
         with self.assertRaisesRegex(ValueError, "Cannot schedule event in the past"):
             run_streams(events, ["a", "b"], num_streams=1, capacity=2, blocking=False)
-
-        res, _ = run_streams(
-            events, ["a", "b"], num_streams=1, capacity=2, blocking=False, adjust_out_of_order_time=True
-        )
-        self.assertEqual(res["a"], [(START + timedelta(seconds=2), 1), (START + timedelta(seconds=3), 3)])
-        self.assertEqual(res["b"], [(START + timedelta(seconds=2), 2)])
 
     def test_non_collapsing_same_time(self):
         """multiple ticks at the same time on adapters sharing a stream, and on another stream, all get delivered"""
@@ -151,7 +233,7 @@ class TestPushPullStream(unittest.TestCase):
     def test_stop_with_blocked_producer(self):
         """engine stopping before the stream is drained releases blocked producers"""
         events = [(0, "a", START + timedelta(seconds=i), i) for i in range(1000)]
-        res, stats = run_streams(events, ["a"], num_streams=1, capacity=2, blocking=True, endtime=timedelta(seconds=10))
+        res, _ = run_streams(events, ["a"], num_streams=1, capacity=2, blocking=True, endtime=timedelta(seconds=10))
         self.assertEqual(res["a"], [(START + timedelta(seconds=i), i) for i in range(11)])
 
     def test_empty_streams(self):
@@ -159,6 +241,15 @@ class TestPushPullStream(unittest.TestCase):
         res, _ = run_streams(events, ["a", "b"], num_streams=3, capacity=2, blocking=False)
         self.assertEqual(res["a"], [(START + timedelta(seconds=1), 1)])
         self.assertEqual(res["b"], [])
+
+    def test_use_stream_from_init_raises(self):
+        class BadAdapter(PushPullInputAdapter):
+            def __init__(self, typ):
+                self.use_stream()
+
+        bad_adapter = py_pushpull_adapter_def("bad_adapter", BadAdapter, ts["T"], typ="T")
+        with self.assertRaisesRegex(RuntimeError, "use_stream can not be called from __init__"):
+            csp.run(bad_adapter(int), starttime=START, endtime=timedelta(seconds=1))
 
 
 if __name__ == "__main__":

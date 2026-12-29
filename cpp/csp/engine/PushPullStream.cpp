@@ -23,10 +23,7 @@ PushPullStream::~PushPullStream()
 bool PushPullStream::push( PushPullEvent * event )
 {
     if( m_blocking && full() )
-    {
-        std::unique_lock<std::mutex> lock( m_lock );
-        m_notFull.wait( lock, [ this ]() { return !full() || m_stopped; } );
-    }
+        waitWhileFull();
 
     if( m_stopped )
         return false;
@@ -34,6 +31,12 @@ bool PushPullStream::push( PushPullEvent * event )
     ++m_size;
     m_queue.push( event );
     return true;
+}
+
+void PushPullStream::waitWhileFull()
+{
+    std::unique_lock<std::mutex> lock( m_lock );
+    m_notFull.wait( lock, [ this ]() { return !full() || m_stopped; } );
 }
 
 void PushPullStream::start()

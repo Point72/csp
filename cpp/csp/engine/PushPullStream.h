@@ -43,7 +43,7 @@ class PushPullStream
 {
 public:
     PushPullStream( RootEngine * engine, size_t capacity, bool blocking = true );
-    ~PushPullStream();
+    virtual ~PushPullStream();
 
     //called from producer thread
     size_t size() const     { return m_size; }
@@ -58,13 +58,19 @@ public:
     void start();
     void stop();
 
+protected:
+    //virtual so that dialects can release their locks ( ie the python GIL ) while waiting
+    //called from the engine thread, waits for the next event
+    virtual PushPullEvent * nextEvent();
+    //called from producer thread in blocking mode, waits while the stream is full
+    virtual void waitWhileFull();
+
 private:
     friend class PushPullInputAdapter;
 
     //called from producer thread, returns false if the stream was stopped and the event wasnt taken
     bool push( PushPullEvent * event );
 
-    PushPullEvent * nextEvent();
     const InputAdapter * processNextEvent();
     
     void scheduleNextEvent();

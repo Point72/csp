@@ -15,8 +15,39 @@ from csp.impl.types.typing_utils import CspTypingUtils, FastList
 g_YAML = ruamel.yaml.YAML()
 
 
+class _StructClassRecipe:
+    """Placeholder recorded in the ``__orig_bases__`` of every Struct class.
+
+    Libraries such as cloudpickle serialize classes that are not importable (for example classes defined in a script or a
+    function) by value. They first rebuild an empty "skeleton" class from the class name and the ``__orig_bases__``
+    (or ``__bases__``) and only then restore the remaining class attributes. A Struct class needs its fields at creation
+    time, so the field definitions are stored here to let ``StructMeta`` build a complete class from the skeleton.
+    """
+
+    def __init__(self, bases, annotations, defaults, strict):
+        self.bases = tuple(bases)
+        self.annotations = dict(annotations)
+        self.defaults = dict(defaults)
+        self.strict = strict
+
+    def __mro_entries__(self, bases):
+        return self.bases
+
+
 class StructMeta(_csptypesimpl.PyStructMeta):
     def __new__(cls, name, bases, dct, strict=False):
+        recipe = None
+        for orig_base in dct.get("__orig_bases__", ()):
+            if isinstance(orig_base, _StructClassRecipe):
+                recipe = orig_base
+                break
+        if recipe is not None:
+            # Rebuilding a class that was pickled by value (see _StructClassRecipe)
+            dct = dict(dct)
+            dct["__annotations__"] = dict(recipe.annotations)
+            dct.update(recipe.defaults)
+            strict = recipe.strict
+
         full_metadata = {}
         full_metadata_typed = {}
         metadata = {}
@@ -87,6 +118,11 @@ class StructMeta(_csptypesimpl.PyStructMeta):
         dct["__defaults__"] = defaults
         dct["__optional_fields__"] = optional_fields
         dct["__strict_enabled__"] = strict
+
+        if recipe is None and "__orig_bases__" not in dct:
+            # Generic structs already carry their own __orig_bases__, they are not covered
+            own_defaults = {k: v for k, v in defaults.items() if k in metadata}
+            dct["__orig_bases__"] = (_StructClassRecipe(bases, annotations or {}, own_defaults, strict),)
 
         res = super().__new__(cls, name, bases, dct)
         # This is how we make sure we construct the pydantic schema from the new class

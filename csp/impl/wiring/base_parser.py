@@ -2,6 +2,7 @@ import ast
 import copy
 import inspect
 import textwrap
+import types
 import typing
 from abc import ABCMeta, abstractmethod
 from warnings import warn
@@ -88,6 +89,10 @@ def _pythonic_depr_warning(func):
 
 class BaseParser(ast.NodeTransformer, metaclass=ABCMeta):
     _DEBUG_PARSE = False
+    # Whether the rewritten function keeps the original function's "__class__" closure cell, which is what makes
+    # zero argument super() work in methods. Off by default: csp.node impls are run by C++ code that inspects every
+    # variable in the generator frame and does not allow free variables.
+    _PRESERVE_CLASS_CELL = False
 
     def __init__(self, name, raw_func, func_frame, debug_print=False):
         self._name = name
@@ -446,15 +451,57 @@ class BaseParser(ast.NodeTransformer, metaclass=ABCMeta):
     def _create_ast_module(cls, body):
         return ast.Module(body, [])
 
+    def _raw_class_cell(self):
+        """The ``__class__`` closure cell of the original function, or None.
+
+        A method that uses zero-argument ``super()`` (or ``__class__``) has a ``__class__`` free variable. Python
+        creates the cell when the class body is compiled and fills it in once the class object exists.
+        """
+        closure = self._raw_func.__closure__
+        if self._PRESERVE_CLASS_CELL and closure:
+            for name, cell in zip(self._raw_func.__code__.co_freevars, closure):
+                if name == "__class__":
+                    return cell
+        return None
+
     def _compile_function(self, newfuncdef):
-        modast = self._create_ast_module([newfuncdef])
+        class_cell = self._raw_class_cell()
+        if class_cell is not None:
+            # The rewritten function is compiled outside of its class, so it would lose the ``__class__`` free
+            # variable and zero-argument ``super()`` would fail with "super(): __class__ cell not found".
+            # Compile it inside a scope that defines ``__class__`` so that it gets a free variable with that name,
+            # then bind that variable to the original function's cell, which is filled in when the class is created.
+            scope = ast.parse("def __csp_class_scope__(): __class__ = None").body[0]
+            ast.copy_location(scope, newfuncdef)
+            for stmt in scope.body:
+                ast.copy_location(stmt, newfuncdef)
+                ast.fix_missing_locations(stmt)
+            scope.body.append(newfuncdef)
+            scope.body.append(ast.Return(value=ast.Name(id=newfuncdef.name, ctx=ast.Load())))
+            ast.copy_location(scope.body[-1], newfuncdef)
+            ast.fix_missing_locations(scope)
+            toplevel = scope
+        else:
+            toplevel = newfuncdef
+        modast = self._create_ast_module([toplevel])
         comp = compile(modast, filename=self._func_filename, mode="exec")
         _globals = dict(self._func_globals_modified)
         _globals.update(**self._func_frame.f_locals)
         _locals = {}
         eval(comp, _globals, _locals)
-        impl = _locals[newfuncdef.name]
-        return impl
+        if class_cell is None:
+            return _locals[newfuncdef.name]
+
+        impl = _locals[toplevel.name]()
+        freevars = impl.__code__.co_freevars
+        if "__class__" not in freevars:
+            return impl
+        closure = tuple(class_cell if name == "__class__" else cell for name, cell in zip(freevars, impl.__closure__))
+        bound = types.FunctionType(impl.__code__, impl.__globals__, impl.__name__, impl.__defaults__, closure)
+        bound.__kwdefaults__ = impl.__kwdefaults__
+        bound.__dict__.update(impl.__dict__)
+        bound.__qualname__ = impl.__name__
+        return bound
 
     def parse(self):
         try:

@@ -7,6 +7,7 @@ from csp.impl.wiring.special_output_names import UNNAMED_OUTPUT_NAME
 
 class GraphParser(BaseParser):
     _DEBUG_PARSE = False
+    _PRESERVE_CLASS_CELL = True
 
     def __init__(self, name, raw_func, func_frame, debug_print=False):
         super().__init__(

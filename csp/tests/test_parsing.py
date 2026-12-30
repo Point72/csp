@@ -2265,6 +2265,77 @@ class TestParsing(unittest.TestCase):
         # reset the opt-in settings now that the test is done
         csp.impl.warnings.set_deprecation_warning(original_setting)
 
+    def test_zero_arg_super_and_class_in_graph_methods(self):
+        # https://github.com/Point72/csp/issues/183
+        # csp.graph rewrites the decorated function, which used to drop the "__class__" cell that zero argument
+        # super() and bare __class__ rely on ("RuntimeError: super(): __class__ cell not found")
+        class Base:
+            def label(self):
+                return "base"
+
+            @csp.graph
+            def build(self, x: ts[int]) -> ts[int]:
+                return x
+
+            @csp.graph
+            def build_scalar(self, x: int) -> ts[int]:
+                return csp.const(x)
+
+        class Child(Base):
+            @csp.graph
+            def build(self, x: ts[int]) -> ts[int]:
+                return super().build(x) * 2
+
+            @csp.graph
+            def build_scalar(self, x: int) -> ts[int]:
+                return super().build_scalar(x + 1)
+
+            @csp.graph
+            def build_label(self) -> ts[int]:
+                return csp.const(len(super().label()) + len(__class__.__name__))
+
+        class GrandChild(Child):
+            @csp.graph
+            def build(self, x: ts[int]) -> ts[int]:
+                return super().build(x) + 1
+
+        def graph():
+            child = Child()
+            csp.add_graph_output("build", child.build(csp.const(3)))
+            csp.add_graph_output("build_scalar", child.build_scalar(10))
+            csp.add_graph_output("build_label", child.build_label())
+            # super() resolves through the whole hierarchy
+            csp.add_graph_output("grandchild", GrandChild().build(csp.const(3)))
+            # the base class is unaffected
+            csp.add_graph_output("base", Base().build(csp.const(3)))
+
+        res = csp.run(graph, starttime=datetime(2020, 1, 1), endtime=timedelta(seconds=1))
+        self.assertEqual([v for _, v in res["build"]], [6])
+        self.assertEqual([v for _, v in res["build_scalar"]], [11])
+        self.assertEqual([v for _, v in res["build_label"]], [len("base") + len("Child")])
+        self.assertEqual([v for _, v in res["grandchild"]], [7])
+        self.assertEqual([v for _, v in res["base"]], [3])
+
+    def test_methods_without_class_cell_are_unchanged(self):
+        # methods that do not use super() or __class__ have no "__class__" cell
+        class Plain:
+            @csp.graph
+            def twice(self, x: ts[int]) -> ts[int]:
+                return x * 2
+
+            @csp.node
+            def double(self, x: ts[int]) -> ts[int]:
+                if csp.ticked(x):
+                    return x * 2
+
+        def graph():
+            csp.add_graph_output("graph", Plain().twice(csp.const(4)))
+            csp.add_graph_output("node", Plain().double(csp.const(4)))
+
+        res = csp.run(graph, starttime=datetime(2020, 1, 1), endtime=timedelta(seconds=1))
+        self.assertEqual([v for _, v in res["graph"]], [8])
+        self.assertEqual([v for _, v in res["node"]], [8])
+
 
 if __name__ == "__main__":
     unittest.main()

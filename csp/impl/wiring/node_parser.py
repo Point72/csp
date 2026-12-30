@@ -2,6 +2,7 @@ import ast
 import copy
 import inspect
 import textwrap
+import typing
 from warnings import warn
 
 from csp.impl import builtin_functions
@@ -113,6 +114,11 @@ class NodeParser(BaseParser):
         # To catch returning from within a for or while loop, which wouldnt work as it seems
         self._inner_loop_count = 0
         self._returned_outputs = set()
+
+        # Loop variables of for loops over basket inputs, mapped to the ast of the basket element they stand for.
+        # This allows passing them to csp functions: for v in basket: csp.ticked(v)
+        self._basket_loop_aliases = {}
+        self._basket_loop_counter = 0
 
     @_pythonic_depr_warning
     def _parse_alarms(self, node):
@@ -237,6 +243,8 @@ class NodeParser(BaseParser):
         return ast.Name(id="#node_p", ctx=ctx)
 
     def _ts_inproxy_expr(self, id, ctx=ast.Load()):
+        if isinstance(id, ast.Name) and id.id in self._basket_loop_aliases:
+            return self._ts_inproxy_expr(copy.deepcopy(self._basket_loop_aliases[id.id]), ctx)
         if isinstance(id, ast.Name) or isinstance(id, int):
             input_def = (
                 self._signature.ts_input_by_id(id)
@@ -381,11 +389,127 @@ class NodeParser(BaseParser):
         self._validate_output(node)
         return [ast.Expr(self.visit_Call(node.value)), ast.Continue()]
 
+    def _basket_input_kind(self, node):
+        """returns 'list' or 'dict' if node is a name of a basket input, otherwise None"""
+        if not isinstance(node, ast.Name):
+            return None
+        input_def = self._signature.input(node.id, allow_missing=True)
+        if input_def is None or not input_def.kind.is_basket():
+            return None
+        origin = typing.get_origin(input_def.typ)
+        if origin is list:
+            return "list"
+        if origin is dict:
+            return "dict"
+        return None
+
+    @staticmethod
+    def _assigned_names(nodes):
+        names = set()
+        for stmt in nodes:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                    names.add(sub.id)
+        return names
+
+    def _basket_loop_alias(self, node):
+        """If the for loop iterates over the elements of a basket input, returns ( loop variable name, ast of the
+        basket element, name of the index variable to maintain or None ), otherwise None.
+
+        Supported forms:
+            for v in list_basket:
+            for i, v in enumerate(list_basket):
+            for k, v in dict_basket.tickeditems():  ( or validitems() )
+        """
+        target, it = node.target, node.iter
+        if isinstance(target, ast.Name):
+            if self._basket_input_kind(it) == "list":
+                idx = "#loop_idx_%d" % self._basket_loop_counter
+                self._basket_loop_counter += 1
+                element = ast.Subscript(
+                    value=ast.Name(id=it.id, ctx=ast.Load()),
+                    slice=ast.Name(id=idx, ctx=ast.Load()),
+                    ctx=ast.Load(),
+                )
+                return target.id, element, idx
+        elif (
+            isinstance(target, ast.Tuple)
+            and len(target.elts) == 2
+            and all(isinstance(e, ast.Name) for e in target.elts)
+        ):
+            key, value = target.elts
+            if key.id == value.id:
+                return None
+            if (
+                isinstance(it, ast.Call)
+                and isinstance(it.func, ast.Name)
+                and it.func.id == "enumerate"
+                and len(it.args) == 1
+                and not it.keywords
+                and self._basket_input_kind(it.args[0]) == "list"
+            ):
+                element = ast.Subscript(
+                    value=ast.Name(id=it.args[0].id, ctx=ast.Load()),
+                    slice=ast.Name(id=key.id, ctx=ast.Load()),
+                    ctx=ast.Load(),
+                )
+                return value.id, element, None
+            if (
+                isinstance(it, ast.Call)
+                and isinstance(it.func, ast.Attribute)
+                and it.func.attr in ("tickeditems", "validitems")
+                and not it.args
+                and not it.keywords
+                and self._basket_input_kind(it.func.value) == "dict"
+            ):
+                element = ast.Subscript(
+                    value=ast.Name(id=it.func.value.id, ctx=ast.Load()),
+                    slice=ast.Name(id=key.id, ctx=ast.Load()),
+                    ctx=ast.Load(),
+                )
+                return value.id, element, None
+        return None
+
     def visit_For(self, node):
-        self._inner_loop_count += 1
-        next = super().generic_visit(node)
-        self._inner_loop_count -= 1
-        return next
+        alias = self._basket_loop_alias(node)
+        if alias is not None:
+            name, element, idx = alias
+            # The aliases are only safe if the loop variables are not rebound inside of the loop body
+            rebound = self._assigned_names(node.body)
+            index_names = {e.id for e in node.target.elts} if isinstance(node.target, ast.Tuple) else set()
+            if name in rebound or (index_names & rebound):
+                alias = None
+
+        if alias is None:
+            self._inner_loop_count += 1
+            next = super().generic_visit(node)
+            self._inner_loop_count -= 1
+            return next
+
+        name, element, idx = alias
+        prev_alias = self._basket_loop_aliases.get(name)
+        self._basket_loop_aliases[name] = element
+        try:
+            if idx is not None:
+                # Keep track of the position of the loop variable in the basket
+                node.body.insert(
+                    0,
+                    ast.AugAssign(target=ast.Name(id=idx, ctx=ast.Store()), op=ast.Add(), value=ast.Constant(1)),
+                )
+            self._inner_loop_count += 1
+            new_node = super().generic_visit(node)
+            self._inner_loop_count -= 1
+        finally:
+            if prev_alias is None:
+                del self._basket_loop_aliases[name]
+            else:
+                self._basket_loop_aliases[name] = prev_alias
+
+        if idx is None:
+            return new_node
+        init = ast.Assign(targets=[ast.Name(id=idx, ctx=ast.Store())], value=ast.Constant(-1))
+        ast.copy_location(init, node)
+        return [init, new_node]
 
     def visit_While(self, node):
         self._inner_loop_count += 1

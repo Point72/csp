@@ -368,6 +368,130 @@ class TestBaskets(unittest.TestCase):
         self.assertEqual(result["int_index_1"], result["np_index_1"])
         self.assertEqual(result["int_index_2"], result["np_index_2"])
 
+    def test_iterating_basket_elements_as_time_series(self):
+        """The loop variable of a loop over a basket input can be used both as a value and as a time series"""
+
+        @csp.node
+        def iterate(values: List[ts[int]], items: Dict[str, ts[int]]) -> ts[str]:
+            out = []
+            for v in values:
+                if csp.ticked(v):
+                    out.append(("list", v))
+            for i, v in enumerate(values):
+                if csp.valid(v) and csp.ticked(v):
+                    out.append(("enumerate", i, v))
+            for k, v in items.tickeditems():
+                if csp.ticked(v):
+                    out.append(("tickeditems", k, v))
+            for k, v in items.validitems():
+                if csp.valid(v):
+                    out.append(("validitems", k, v))
+            if out:
+                return str(out)
+
+        @csp.graph
+        def g():
+            values = [csp.const(1), csp.const(2)]
+            items = {"a": csp.const(3), "b": csp.const(4)}
+            csp.add_graph_output("out", iterate(values, items))
+
+        st = datetime(2020, 1, 1)
+        result = csp.run(g, starttime=st, endtime=timedelta(seconds=1))["out"]
+        expected = [
+            ("list", 1),
+            ("list", 2),
+            ("enumerate", 0, 1),
+            ("enumerate", 1, 2),
+            ("tickeditems", "a", 3),
+            ("tickeditems", "b", 4),
+            ("validitems", "a", 3),
+            ("validitems", "b", 4),
+        ]
+        self.assertEqual(result, [(st, str(expected))])
+
+    def test_iterating_basket_elements_only_ticked(self):
+        @csp.node
+        def count_ticked(values: List[ts[int]]) -> ts[int]:
+            count = 0
+            for v in values:
+                if csp.ticked(v):
+                    count += 1
+            return count
+
+        @csp.graph
+        def g():
+            csp.add_graph_output(
+                "out",
+                count_ticked(
+                    [csp.const(1), csp.curve(int, [(timedelta(), 2), (timedelta(seconds=1), 4)]), csp.const(3)]
+                ),
+            )
+
+        st = datetime(2020, 1, 1)
+        result = csp.run(g, starttime=st, endtime=timedelta(seconds=2))["out"]
+        self.assertEqual(result, [(st, 3), (st + timedelta(seconds=1), 1)])
+
+    def test_iterating_dynamic_basket_elements_as_time_series(self):
+        @csp.node
+        def producer(x: ts[int]) -> csp.DynamicBasket[str, int]:
+            csp.output({"a": x, "b": x + 1})
+
+        @csp.node
+        def consumer(items: csp.DynamicBasket[str, int]) -> ts[str]:
+            out = []
+            for k, v in items.tickeditems():
+                if csp.ticked(v):
+                    out.append((k, v))
+            if out:
+                return str(out)
+
+        @csp.graph
+        def g():
+            csp.add_graph_output("out", consumer(producer(csp.const(1))))
+
+        st = datetime(2020, 1, 1)
+        result = csp.run(g, starttime=st, endtime=timedelta(seconds=1))["out"]
+        self.assertEqual(result, [(st, str([("a", 1), ("b", 2)]))])
+
+    def test_iterating_basket_nested_and_rebound_loop_variables(self):
+        @csp.node
+        def nested(a: List[ts[int]], b: List[ts[int]]) -> ts[int]:
+            total = 0
+            for x in a:
+                for y in b:
+                    if csp.ticked(x) and csp.ticked(y):
+                        total += x * y
+            return total
+
+        @csp.node
+        def rebound(a: List[ts[int]]) -> ts[int]:
+            total = 0
+            for x in a:
+                total += x
+                x = 5  # rebinding the loop variable turns it into a plain value
+                total += x
+            return total
+
+        @csp.graph
+        def g():
+            csp.add_graph_output("nested", nested([csp.const(1), csp.const(2)], [csp.const(10), csp.const(20)]))
+            csp.add_graph_output("rebound", rebound([csp.const(1), csp.const(2)]))
+
+        st = datetime(2020, 1, 1)
+        result = csp.run(g, starttime=st, endtime=timedelta(seconds=1))
+        self.assertEqual(result["nested"], [(st, 90)])
+        self.assertEqual(result["rebound"], [(st, 13)])
+
+        # After the loop the variable is a plain value again, so it cannot be used as a time series
+        with self.assertRaisesRegex(Exception, "unrecognized input 'x'"):
+
+            @csp.node
+            def after_loop(a: List[ts[int]]) -> ts[int]:
+                for x in a:
+                    pass
+                if csp.ticked(x):
+                    return 1
+
 
 if __name__ == "__main__":
     unittest.main()

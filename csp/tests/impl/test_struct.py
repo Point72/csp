@@ -1,6 +1,7 @@
 import enum
 import json
 import pickle
+import subprocess
 import sys
 import unittest
 from datetime import date, datetime, time, timedelta, timezone
@@ -17,6 +18,11 @@ from csp.impl.struct import define_nested_struct, define_struct, defineNestedStr
 from csp.impl.types.typing_utils import FastList
 from csp.typing import Numpy1DArray
 from csp.utils.datetime import utc_now
+
+try:
+    import cloudpickle
+except ImportError:
+    cloudpickle = None
 
 
 class MyEnum(csp.Enum):
@@ -4514,6 +4520,78 @@ class TestCspStruct(unittest.TestCase):
 
             class StrictBadReverseDerived(StrictBadReverse, strict=True):
                 field1: Optional[BaseInner] = None
+
+
+@unittest.skipIf(cloudpickle is None, "cloudpickle is not installed")
+class TestStructCloudpickle(unittest.TestCase):
+    """Classes that can't be imported (here, defined inside a function) are pickled by value by cloudpickle"""
+
+    @staticmethod
+    def _make_structs():
+        class Base(csp.Struct):
+            x: float = 2.5
+
+        class Derived(Base):
+            a: int
+            b: str = "b"
+            c: Optional[str] = None
+            values: List[int]
+
+            def double_a(self):
+                return self.a * 2
+
+        return Base, Derived
+
+    def test_instance_round_trip(self):
+        _, Derived = self._make_structs()
+        obj = Derived(a=3, values=[1, 2])
+        res = cloudpickle.loads(cloudpickle.dumps(obj))
+        self.assertEqual(res, obj)
+        self.assertEqual(res.double_a(), 6)
+        self.assertEqual(res.x, 2.5)
+
+    def test_class_round_trip(self):
+        _, Derived = self._make_structs()
+        # the unpickled class must be fully functional and keep its metadata and defaults
+        cls = cloudpickle.loads(cloudpickle.dumps(Derived))
+        self.assertEqual(cls.__metadata__, Derived.__metadata__)
+        self.assertEqual(cls.__full_metadata_typed__, Derived.__full_metadata_typed__)
+        self.assertEqual(cls.__defaults__, Derived.__defaults__)
+        obj = cls(a=1)
+        self.assertEqual((obj.x, obj.a, obj.b, obj.c), (2.5, 1, "b", None))
+        self.assertFalse(hasattr(obj, "values"))
+
+    def test_round_trip_in_a_new_process(self):
+        _, Derived = self._make_structs()
+        payload = cloudpickle.dumps(Derived(a=4, b="hello", values=[7]))
+        code = (
+            "import pickle, sys; obj = pickle.loads(sys.stdin.buffer.read()); "
+            "assert type(obj).__name__ == 'Derived', type(obj); "
+            "print(obj.double_a(), obj.b, obj.x, obj.values)"
+        )
+        out = subprocess.run([sys.executable, "-c", code], input=payload, capture_output=True, check=True)
+        self.assertEqual(out.stdout.decode().strip(), "8 hello 2.5 [7]")
+
+    def test_strict_struct(self):
+        class Strict(csp.Struct, strict=True):
+            a: int
+            b: Optional[int] = None
+
+        cls = cloudpickle.loads(cloudpickle.dumps(Strict))
+        self.assertTrue(cls.__strict_enabled__)
+        self.assertEqual(cls(a=1).a, 1)
+        self.assertEqual(cls.__optional_fields__, Strict.__optional_fields__)
+        with self.assertRaises(ValueError):
+            getattr(cls(), "a")  # required field that is not set
+
+    def test_regular_pickle_still_uses_references(self):
+        obj = SimpleStructForCloudpickle(a=5)
+        self.assertEqual(pickle.loads(pickle.dumps(obj)), obj)
+        self.assertEqual(cloudpickle.loads(cloudpickle.dumps(obj)), obj)
+
+
+class SimpleStructForCloudpickle(csp.Struct):
+    a: int
 
 
 if __name__ == "__main__":

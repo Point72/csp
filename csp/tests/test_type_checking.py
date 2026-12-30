@@ -1133,6 +1133,53 @@ class TestTypeChecking(unittest.TestCase):
             if csp.ticked(y):
                 return sum(y) if isinstance(y, list) else y
 
+    def test_any_node_output(self):
+        """typing.Any is a valid output type of a node, any value can be ticked on it"""
+
+        @csp.node
+        def to_any(x: ts[object]) -> ts[typing.Any]:
+            return x
+
+        @csp.node
+        def from_any(x: ts[typing.Any]) -> ts[object]:
+            return x
+
+        @csp.node
+        def any_basket(x: ts[object]) -> csp.Outputs(a=ts[typing.Any], b=ts[typing.Any]):
+            csp.output(a=x)
+            csp.output(b=[x])
+
+        @csp.graph
+        def g():
+            csp.add_graph_output("to_any", to_any(csp.const("abc")))
+            csp.add_graph_output("round_trip", from_any(to_any(csp.const(1))))
+            out = any_basket(csp.const(2.5))
+            csp.add_graph_output("a", out.a)
+            csp.add_graph_output("b", out.b)
+
+        st = datetime(2020, 1, 1)
+        res = csp.run(g, starttime=st, endtime=timedelta(seconds=1))
+        self.assertEqual(res["to_any"], [(st, "abc")])
+        self.assertEqual(res["round_trip"], [(st, 1)])
+        self.assertEqual(res["a"], [(st, 2.5)])
+        self.assertEqual(res["b"], [(st, [2.5])])
+
+    def test_any_list_output_basket(self):
+        @csp.node
+        def any_list_basket(x: ts[object]) -> csp.OutputBasket(typing.List[ts[typing.Any]], shape=2):
+            csp.output({0: x, 1: x})
+
+        @csp.graph
+        def g():
+            baskets = any_list_basket(csp.const("v"))
+            csp.add_graph_output("b0", baskets[0])
+            csp.add_graph_output("b1", baskets[1])
+
+        st = datetime(2020, 1, 1)
+        res = csp.run(g, starttime=st, endtime=timedelta(seconds=1))
+        self.assertEqual(res["b0"], [(st, "v")])
+        self.assertEqual(res["b1"], [(st, "v")])
+
 
 if __name__ == "__main__":
     unittest.main()

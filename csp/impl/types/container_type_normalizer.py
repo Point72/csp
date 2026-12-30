@@ -151,7 +151,8 @@ class ContainerTypeNormalizer:
             if origin is typing.List and level == 0:
                 return [cls.normalized_type_to_actual_python_type(typ.__args__[0], level + 1)]
             return cls._NORMALIZED_TYPE_MAPPING.get(CspTypingUtils.get_origin(typ), typ)
-        elif CspTypingUtils.is_union_type(typ):
+        elif CspTypingUtils.is_union_type(typ) or typ is typing.Any:
+            # typing.Any is not a real type that the c++ layer can check values against, treat it like object
             return object
         elif CspTypingUtils.is_literal_type(typ):
             # Import here to prevent circular import

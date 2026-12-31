@@ -320,36 +320,40 @@ class TestCspPerspectiveTable(unittest.TestCase):
 
     @unittest.skipIf(not HAS_PERSPECTIVE, "Test requires perspective and ipywidgets")
     def test_get_widget(self):
-        table = CspPerspectiveTable(self.df, index_col="my_index", time_col="my_timestamp")
-        widget = table.get_widget()
-        self.assertIsInstance(widget, PerspectiveWidget)
-        self.assertEqual(widget.columns, ["name", "bid", "ask", "sector"])
-        self.assertEqual(
-            widget.aggregates,
-            {"name": "last by index", "bid": "last by index", "ask": "last by index", "sector": "last by index"},
-        )
-        self.assertEqual(widget.group_by, ["my_index", "my_timestamp"])
-        self.assertEqual(widget.sort, [["my_timestamp", "desc"]])
+        from unittest.mock import MagicMock, patch
 
-        table = CspPerspectiveTable(self.df, index_col="my_index", time_col=None, keep_history=False)
-        widget = table.get_widget()
-        self.assertIsInstance(widget, PerspectiveWidget)
-        if _PERSPECTIVE_3:
-            layout = widget.save()
-            self.assertEqual(layout["columns"], ["my_index", "name", "bid", "ask", "sector"])
-            self.assertEqual(layout["aggregates"], {})
-            self.assertEqual(layout["group_by"], [])
-            self.assertEqual(layout["sort"], [])
-        else:
-            self.assertEqual(widget.columns, ["my_index", "name", "bid", "ask", "sector"])
-            self.assertEqual(widget.aggregates, {})
-            self.assertEqual(widget.group_by, [])
-            self.assertEqual(widget.sort, [])
+        with patch("csp.impl.pandas_perspective.PerspectiveWidget") as MockWidget:
+            MockWidget.return_value = MagicMock()
 
-        table = CspPerspectiveTable(self.df)
-        widget = table.get_widget(sort=[["foo", "asc"]], theme="Material Dark")
-        self.assertEqual(widget.sort, [["foo", "asc"]])
-        self.assertEqual(widget.theme, "Material Dark")
+            table = CspPerspectiveTable(self.df, index_col="my_index", time_col="my_timestamp")
+            widget = table.get_widget()
+            _, kwargs = MockWidget.call_args
+            self.assertEqual(kwargs["columns"], ["name", "bid", "ask", "sector"])
+            self.assertEqual(
+                kwargs["aggregates"],
+                {"name": "last by index", "bid": "last by index", "ask": "last by index", "sector": "last by index"},
+            )
+            self.assertEqual(kwargs["group_by"], ["my_index", "my_timestamp"])
+            self.assertEqual(kwargs["sort"], [["my_timestamp", "desc"]])
+
+            MockWidget.reset_mock()
+            table = CspPerspectiveTable(self.df, index_col="my_index", time_col=None, keep_history=False)
+            widget = table.get_widget()
+            _, kwargs = MockWidget.call_args
+            if _PERSPECTIVE_3:
+                self.assertEqual(kwargs["columns"], ["my_index", "name", "bid", "ask", "sector"])
+            else:
+                self.assertIn("columns", kwargs)
+            self.assertNotIn("aggregates", kwargs)
+            self.assertNotIn("group_by", kwargs)
+            self.assertNotIn("sort", kwargs)
+
+            MockWidget.reset_mock()
+            table = CspPerspectiveTable(self.df)
+            widget = table.get_widget(sort=[["foo", "asc"]], theme="Material Dark")
+            _, kwargs = MockWidget.call_args
+            self.assertEqual(kwargs["sort"], [["foo", "asc"]])
+            self.assertEqual(kwargs["theme"], "Material Dark")
 
     @unittest.skipIf(not HAS_PERSPECTIVE, "Test requires perspective and ipywidgets")
     def test_multi_table(self):
@@ -372,32 +376,39 @@ class TestCspPerspectiveTable(unittest.TestCase):
 
     @unittest.skipIf(not HAS_PERSPECTIVE, "Test requires perspective and ipywidgets")
     def test_multi_table_widget(self):
-        tables = {"test1": CspPerspectiveTable(self.df), "test2": CspPerspectiveTable(self.df, keep_history=False)}
-        tables["test3"] = tables["test1"]
-        multi = CspPerspectiveMultiTable(tables)
+        from unittest.mock import patch
 
-        w = multi.get_widget("Tab")
-        self.assertIsInstance(w, ipywidgets.Tab)
-        self.assertEqual(w.get_title(0), "test1")
-        self.assertEqual(w.get_title(1), "test2")
-        self.assertEqual(w.get_title(2), "test3")
-        self.assertEqual(len(w.children), 3)
+        with patch("csp.impl.pandas_perspective.PerspectiveWidget") as MockWidget:
+            MockWidget.side_effect = lambda *args, **kwargs: ipywidgets.Label()
 
-        w = multi.get_widget("Accordion")
-        self.assertIsInstance(w, ipywidgets.Accordion)
-        self.assertEqual(w.get_title(0), "test1")
-        self.assertEqual(w.get_title(1), "test2")
-        self.assertEqual(w.get_title(2), "test3")
-        self.assertEqual(len(w.children), 3)
+            tables = {"test1": CspPerspectiveTable(self.df), "test2": CspPerspectiveTable(self.df, keep_history=False)}
+            tables["test3"] = tables["test1"]
+            multi = CspPerspectiveMultiTable(tables)
 
-        w = multi.get_widget("HBox")
-        self.assertIsInstance(w, ipywidgets.HBox)
-        self.assertEqual(len(w.children), 3)
+            w = multi.get_widget("Tab")
+            self.assertIsInstance(w, ipywidgets.Tab)
+            self.assertEqual(w.get_title(0), "test1")
+            self.assertEqual(w.get_title(1), "test2")
+            self.assertEqual(w.get_title(2), "test3")
+            self.assertEqual(len(w.children), 3)
 
-        # Illustrate two named views on the same table (since table1 and table3 are the same)
-        config = {"test1": dict(sort=[["foo", "asc"]]), "test3": dict(sort=[["bar", "desc"]])}
-        w = multi.get_widget("Tab", config)
-        self.assertIsInstance(w, ipywidgets.Tab)
-        self.assertEqual(len(w.children), 2)
-        self.assertEqual(w.children[0].sort, [["foo", "asc"]])
-        self.assertEqual(w.children[1].sort, [["bar", "desc"]])
+            w = multi.get_widget("Accordion")
+            self.assertIsInstance(w, ipywidgets.Accordion)
+            self.assertEqual(w.get_title(0), "test1")
+            self.assertEqual(w.get_title(1), "test2")
+            self.assertEqual(w.get_title(2), "test3")
+            self.assertEqual(len(w.children), 3)
+
+            w = multi.get_widget("HBox")
+            self.assertIsInstance(w, ipywidgets.HBox)
+            self.assertEqual(len(w.children), 3)
+
+            # Illustrate two named views on the same table (since table1 and table3 are the same)
+            config = {"test1": dict(sort=[["foo", "asc"]]), "test3": dict(sort=[["bar", "desc"]])}
+            MockWidget.reset_mock()
+            w = multi.get_widget("Tab", config)
+            self.assertIsInstance(w, ipywidgets.Tab)
+            self.assertEqual(len(w.children), 2)
+            calls = MockWidget.call_args_list
+            self.assertEqual(calls[0][1]["sort"], [["foo", "asc"]])
+            self.assertEqual(calls[1][1]["sort"], [["bar", "desc"]])

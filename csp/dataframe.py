@@ -209,7 +209,10 @@ class DataFrame:
 
             if version.parse(perspective.__version__) >= version.parse("3"):
                 _PERSPECTIVE_3 = True
-                from perspective.widget import PerspectiveWidget
+                try:
+                    from perspective.widget import PerspectivePanel as PerspectiveWidget
+                except ImportError:
+                    from perspective.widget import PerspectiveWidget
             else:
                 _PERSPECTIVE_3 = False
                 from perspective import PerspectiveWidget

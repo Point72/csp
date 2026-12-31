@@ -7,7 +7,10 @@ try:
 
     if version.parse(perspective.__version__) >= version.parse("3"):
         _PERSPECTIVE_3 = True
-        from perspective.widget import PerspectiveWidget
+        try:
+            from perspective.widget import PerspectivePanel as PerspectiveWidget
+        except ImportError:
+            from perspective.widget import PerspectiveWidget
 
     elif version.parse(perspective.__version__) >= version.parse("0.6.2"):
         from perspective import PerspectiveManager, PerspectiveWidget  # noqa F401

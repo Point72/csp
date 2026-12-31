@@ -18,8 +18,9 @@ public:
 
     PushInputAdapter * getInputAdapter( CspTypePtr & type, PushMode pushMode, const Dictionary & properties );
 
-    void onMessage( RdKafka::Message* message, bool live );
+    void onMessage( RdKafka::Message* message, bool live, PushPullStream * stream );
     void flagReplayComplete();
+    void enableStreams();
 
 private:
     using Adapters = std::vector<KafkaInputAdapter *>;

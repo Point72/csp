@@ -3,12 +3,16 @@
 
 #include <csp/engine/PushInputAdapter.h>
 #include <csp/engine/PushPullEvent.h>
+#include <csp/engine/PushPullStream.h>
 
 namespace csp
 {
 
 //A variation of PushInputAdapter that lets you schedule historical data as well.  Used for adapters
 //that can replay history and switch to realtime seamlessly ( ie kafka )
+//Adapters can optionally be fed replay data through a bounded PushPullStream, see PushPullStream.h
+//Note that a producer thread feeding multiple streams must never block on any single stream, since the engine may be
+//waiting on another stream fed by that same thread.  Use a non-blocking stream and stop reading from the source while full()
 class PushPullInputAdapter : public PushInputAdapter
 {
 public:
@@ -20,6 +24,14 @@ public:
     void pushTick( bool live, DateTime time, T &&value, PushBatch *batch = nullptr );
 
     void flagReplayComplete();
+
+    //Set the PushPullStream feeding this adapter, rather than the engine's shared replay queue.  Setting it before start is all that's needed.
+    //If the stream isnt known until data arrives, call enableStream() before start and setStream later from the producer thread before
+    //the adapter's first replay tick
+    void setStream( PushPullStream * stream );
+    void enableStream();
+    
+    PushPullStream * stream() const { return m_stream; }
 
     void start( DateTime start, DateTime end ) override;
     void stop() override;
@@ -46,14 +58,22 @@ protected:
     }
     
 private:
+    friend class PushPullStream;
+
     bool processNextPullEvent( PushPullEvent *& nextEvent );
     void scheduleNextPullEvent( PushPullEvent * nextEvent );
-    
+
+    //consumes and deletes the event, returns false if it couldnt be consumed this cycle
+    bool consumePullEvent( PushPullEvent * event );
+    void deletePullEvent( PushPullEvent * event );
+
+    PushPullStream  * m_stream;
     Scheduler::Handle m_timerHandle;
     PushPullEvent   * m_nextPullEvent;
     PushPullEvent   * m_tailEvent;
     bool              m_notifiedEndOfPull; //flagged when we're done pushing pull values
     bool              m_adjustOutOfOrderTime;
+    bool              m_streamEnabled;
 };
 
 inline void PushPullInputAdapter::flagReplayComplete()
@@ -61,8 +81,12 @@ inline void PushPullInputAdapter::flagReplayComplete()
     if( !m_notifiedEndOfPull ) [[unlikely]]
     {
         m_notifiedEndOfPull = true;
-        auto * replayCompleteEvent = new PushPullEvent( this, DateTime::NONE() );
-        rootEngine() -> pushPullEventQueue().push( replayCompleteEvent );
+        //adapters fed by streams dont use the engine replay queue
+        if( !m_streamEnabled )
+        {
+            auto * replayCompleteEvent = new PushPullEvent( this, DateTime::NONE() );
+            rootEngine() -> pushPullEventQueue().push( replayCompleteEvent );
+        }
     }
 }
 
@@ -82,8 +106,17 @@ inline void PushPullInputAdapter::pushTick( bool live, DateTime time, T &&value,
         if( m_notifiedEndOfPull ) [[unlikely]]
             CSP_THROW( RuntimeException, "PushPullInputAdapter tried to push a sim tick after live tick" );
 
+        if( m_streamEnabled && !m_stream ) [[unlikely]]
+            CSP_THROW( RuntimeException, "PushPullInputAdapter tried to push a sim tick before its PushPullStream was set" );
+
         PushPullEvent * event = new TypedPushPullEvent<T>( this, time, std::forward<T>(value) );
-        rootEngine() -> pushPullEventQueue().push( event );
+        if( m_streamEnabled )
+        {
+            if( !m_stream -> push( event ) )
+                delete static_cast<TypedPushPullEvent<T> *>( event );
+        }
+        else
+            rootEngine() -> pushPullEventQueue().push( event );
     }
 }
 

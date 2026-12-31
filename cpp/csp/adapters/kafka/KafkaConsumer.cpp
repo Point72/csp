@@ -62,6 +62,16 @@ public:
             if( rc )
                 CSP_THROW( RuntimeException, "Failed to get kafka offsets for starttime " << m_startTime << ": " << RdKafka::err2str( rc ) );
 
+            //make sure we dont inherit any pauses from a previous assignment, a partition left paused would stall the replay.
+            //Errors are reported per partition
+            consumer -> resume( partitions );
+            for( auto * partition : partitions )
+            {
+                if( partition -> err() )
+                    CSP_THROW( RuntimeException, "Failed to resume kafka partition " << partition -> topic() << " [" << partition -> partition() << "]: "
+                               << RdKafka::err2str( partition -> err() ) );
+            }
+
             consumer -> commitSync( partitions );
         }
         else
@@ -80,6 +90,7 @@ private:
 };
 
 KafkaConsumer::KafkaConsumer( KafkaAdapterManager * mgr, const Dictionary & properties ) : m_mgr( mgr ),
+                                                                                           m_numPaused( 0 ),
                                                                                            m_running( false )
 {
     m_rebalanceCb = std::make_unique<RebalanceCb>( *this );
@@ -165,6 +176,7 @@ void KafkaConsumer::setPartitions( std::vector<RdKafka::TopicPartition*> & parti
     //Clear out any previous assignments
     for( auto &[_,topicData] : m_topics )
         topicData.partitionInfo.clear();
+    m_numPaused = 0;
 
     for( auto * partition : partitions )
     {
@@ -188,13 +200,79 @@ void KafkaConsumer::setPartitions( std::vector<RdKafka::TopicPartition*> & parti
     }
 }
 
+size_t KafkaConsumer::numPartitions( const std::string & topic )
+{
+    std::string errstr;
+    std::unique_ptr<RdKafka::Topic> rkTopic( RdKafka::Topic::create( m_consumer.get(), topic, nullptr, errstr ) );
+    RdKafka::Metadata * metadata = nullptr;
+    if( !rkTopic || m_consumer -> metadata( false, rkTopic.get(), &metadata, 10000 ) != RdKafka::ERR_NO_ERROR )
+        return 0;
+
+    //we only asked for the one topic, partitions are numbered 0..n-1
+    std::unique_ptr<RdKafka::Metadata> metadataPtr( metadata );
+    auto * topics = metadata -> topics();
+    if( topics -> empty() || topics -> front() -> err() != RdKafka::ERR_NO_ERROR )
+        return 0;
+    return topics -> front() -> partitions() -> size();
+}
+
+void KafkaConsumer::pausePartition( const std::string & topic, int32_t partition, PushPullStream * stream )
+{
+    auto & partitionInfo = m_topics[ topic ].partitionInfo;
+    if( ( uint32_t ) partition >= partitionInfo.size() )
+        partitionInfo.resize( partition + 1, {} );
+
+    auto & info = partitionInfo[ partition ];
+    if( info.pausedStream )
+        return;
+
+    std::vector<RdKafka::TopicPartition*> partitions{ RdKafka::TopicPartition::create( topic, partition ) };
+    if( m_consumer -> pause( partitions ) == RdKafka::ERR_NO_ERROR && partitions[0] -> err() == RdKafka::ERR_NO_ERROR )
+    {
+        info.pausedStream = stream;
+        ++m_numPaused;
+    }
+    RdKafka::TopicPartition::destroy( partitions );
+}
+
+void KafkaConsumer::resumePartitions()
+{
+    if( !m_numPaused )
+        return;
+
+    //resume once the engine has drained half the stream so we dont thrash pause / resume on every message
+    for( auto &[topic,topicData] : m_topics )
+    {
+        for( size_t partition = 0; partition < topicData.partitionInfo.size(); ++partition )
+        {
+            auto & info = topicData.partitionInfo[ partition ];
+            //Only resume once we're at 1/2 capacity
+            if( !info.pausedStream ||
+                ( info.pausedStream -> size() > info.pausedStream -> capacity() / 2 && !info.pausedStream -> replayComplete() ) )
+                continue;
+
+            //on failure we stay flagged paused and retry on the next poll
+            std::vector<RdKafka::TopicPartition*> partitions{ RdKafka::TopicPartition::create( topic, partition ) };
+            if( m_consumer -> resume( partitions ) == RdKafka::ERR_NO_ERROR && partitions[0] -> err() == RdKafka::ERR_NO_ERROR )
+            {
+                info.pausedStream = nullptr;
+                --m_numPaused;
+            }
+            RdKafka::TopicPartition::destroy( partitions );
+        }
+    }
+}
+
 void KafkaConsumer::poll()
 {
     try
     {
         while( m_running )
         {
-            std::unique_ptr<RdKafka::Message> msg( m_consumer -> consume( m_mgr -> pollTimeoutMs() ) );
+            //poll more frequently while partitions are paused so we can resume them promptly
+            int timeoutMs = m_numPaused ? std::min( m_mgr -> pollTimeoutMs(), 1 ) : m_mgr -> pollTimeoutMs();
+            std::unique_ptr<RdKafka::Message> msg( m_consumer -> consume( timeoutMs ) );
+            resumePartitions();
 
             if( msg -> err() == RdKafka::ERR__TIMED_OUT )
                 continue;
@@ -209,7 +287,12 @@ void KafkaConsumer::poll()
             }
 
             if( msg -> err() == RdKafka::ERR_NO_ERROR && msg -> len() )
-                m_mgr -> onMessage( msg.get() );
+            {
+                //stop reading from the partition until the engine drains its replay stream
+                auto * stream = m_mgr -> onMessage( msg.get() );
+                if( stream && stream -> full() )
+                    pausePartition( msg -> topic_name(), msg -> partition(), stream );
+            }
             //Not sure why, but it looks like we repeatedly get EOF callbacks even after the original one
             //may want to look into this.  Not an issue in practice, but seems like unnecessary overhead
             else if( msg -> err() == RdKafka::ERR__PARTITION_EOF )
@@ -223,6 +306,7 @@ void KafkaConsumer::poll()
                 if( !partitionInfo[ partition ].receivedEOF )
                 {
                     partitionInfo[ partition ].receivedEOF = true;
+                    m_mgr -> markPartitionReplayDone( msg -> topic_name(), partition );
                     
                     debug_printf( "%p [DEBUG] %s EOF on %d\n", m_consumer.get(), DateTime::now().asString().c_str(), partition );
                     debug_printf( "Remaining: " );

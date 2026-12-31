@@ -5,10 +5,12 @@ namespace csp
 PushPullInputAdapter::PushPullInputAdapter( Engine *engine, CspTypePtr &type, PushMode pushMode,
                                             PushGroup *group, bool adjustOutOfOrderTime )
             : PushInputAdapter(engine, type, pushMode, group),
+              m_stream(nullptr),
               m_nextPullEvent(nullptr),
               m_tailEvent(nullptr),
               m_notifiedEndOfPull(false),
-              m_adjustOutOfOrderTime(adjustOutOfOrderTime)
+              m_adjustOutOfOrderTime(adjustOutOfOrderTime),
+              m_streamEnabled(false)
 {
 }
 
@@ -18,6 +20,10 @@ PushPullInputAdapter::~PushPullInputAdapter()
 
 void PushPullInputAdapter::start( DateTime start, DateTime end )
 {
+    //adapters fed by a stream get all of their replay data through the stream
+    if( m_streamEnabled )
+        return;
+
     auto * nextEvent = nextPullEvent();
     if( nextEvent )
         scheduleNextPullEvent( nextEvent );
@@ -25,6 +31,9 @@ void PushPullInputAdapter::start( DateTime start, DateTime end )
 
 void PushPullInputAdapter::stop()
 {
+    if( m_streamEnabled )
+        return;
+
     rootEngine() -> cancelCallback( m_timerHandle );
 
     //free up any unused events
@@ -49,34 +58,59 @@ void PushPullInputAdapter::scheduleNextPullEvent( PushPullEvent * nextEvent )
 
 bool PushPullInputAdapter::processNextPullEvent( PushPullEvent *& nextEvent )
 {
-    bool consumed = switchCspType( dataType(),
-                                   [ this, &nextEvent ]( auto tag )
-                                   {
-                                       using T = typename decltype(tag)::type;
-                                       TypedPushPullEvent<T> *tevent = static_cast<TypedPushPullEvent<T> *>( nextEvent );
+    [[maybe_unused]] bool consumed = consumePullEvent( nextEvent );
+    assert( consumed );
 
-                                       bool consumed = consumeTick( tevent -> data );
-                                       assert( consumed );
+    while( ( nextEvent = nextPullEvent() ) &&
+           nextEvent -> time == rootEngine() -> now() )
+    {
+        if( !consumePullEvent( nextEvent ) )
+            return false;
+    }
 
-                                       delete tevent;
-
-                                       while( ( nextEvent = nextPullEvent() ) &&
-                                              nextEvent -> time == rootEngine() -> now() )
-                                       {
-                                           tevent = static_cast<TypedPushPullEvent<T> *>( nextEvent );
-                                           consumed = consumeTick( tevent -> data );
-                                           if( !consumed )
-                                               return false;
-                                           delete tevent;
-                                       }
-
-                                       return true;
-                                   } );
-
-    if( consumed && nextEvent )
+    if( nextEvent )
         scheduleNextPullEvent( nextEvent );
 
-    return consumed;
+    return true;
+}
+
+void PushPullInputAdapter::setStream( PushPullStream * stream )
+{
+    m_stream = stream;
+    m_streamEnabled = true;
+}
+
+void PushPullInputAdapter::enableStream()
+{
+    if( started() )
+        CSP_THROW( RuntimeException, "PushPullInputAdapter::enableStream must be called before the adapter is started" );
+
+    m_streamEnabled = true;
+}
+
+bool PushPullInputAdapter::consumePullEvent( PushPullEvent * event )
+{
+    return switchCspType( dataType(),
+                          [ this, event ]( auto tag )
+                          {
+                              using T = typename decltype(tag)::type;
+                              TypedPushPullEvent<T> *tevent = static_cast<TypedPushPullEvent<T> *>( event );
+
+                              bool consumed = consumeTick( tevent -> data );
+                              if( consumed )
+                                  delete tevent;
+                              return consumed;
+                          } );
+}
+
+void PushPullInputAdapter::deletePullEvent( PushPullEvent * event )
+{
+    switchCspType( dataType(),
+                   [ event ]( auto tag )
+                   {
+                       using T = typename decltype(tag)::type;
+                       delete static_cast<TypedPushPullEvent<T> *>( event );
+                   } );
 }
 
 PushPullEvent * PushPullInputAdapter::nextPullEvent()

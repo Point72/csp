@@ -80,6 +80,7 @@ KafkaAdapterManager::KafkaAdapterManager( csp::Engine * engine, const Dictionary
                                                                                                   m_unrecoverableError( false )
 {
     m_maxThreads = properties.get<uint64_t>( "max_threads" );
+    m_maxReplayQueueSize = properties.get<uint64_t>( "max_replay_queue_size" );
     m_pollTimeoutMs = properties.get<TimeDelta>( "poll_timeout" ).asMilliseconds();
 
     m_eventCb = std::make_unique<EventCb>( this );
@@ -173,7 +174,35 @@ void KafkaAdapterManager::start( DateTime starttime, DateTime endtime )
         if( topicData.wildcardSubscriber )
             topicData.wildcardSubscriber -> flagReplayComplete();
     }
-    
+
+    // When replaying, feed keyed subscribers through one bounded stream per partition so that a large replay cant blow up memory.
+    // Consumers pause partitions whose stream is full.  Adapters get bound to their partition's stream on their first message.
+    // Skipped when consuming with a group_id ( no start_offset ) since we may only get assigned a subset of the partitions,
+    // or when max_replay_queue_size is 0 ( unbounded replay )
+    if( m_maxReplayQueueSize && !std::holds_alternative<std::monostate>( m_startOffsetProperty ) )
+    {
+        for( auto &[topic,topicData] : m_topics )
+        {
+            if( topicData.subscribers.empty() )
+                continue;
+
+            //topics we cant get partition info for fall back to unbounded replay
+            size_t numPartitions = topicData.consumers.begin() -> first -> numPartitions( topic );
+            if( numPartitions == 0 )
+                continue;
+
+            for( size_t partition = 0; partition < numPartitions; ++partition )
+                topicData.streams.emplace_back( std::make_unique<PushPullStream>( rootEngine(), m_maxReplayQueueSize, false ) );
+
+            //Flag inputs as using streams, will be assigned once we know them
+            for( auto &[_,subscribers] : topicData.subscribers )
+            {
+                for( auto * subscriber : subscribers )
+                    subscriber -> enableStreams();
+            }
+        }
+    }
+
     // start all consumers
     for( auto & it : m_consumerVector )
         it -> start( starttime );
@@ -186,6 +215,13 @@ void KafkaAdapterManager::start( DateTime starttime, DateTime endtime )
         it -> start( m_producer );
 
     AdapterManager::start( starttime, endtime );
+
+    // waits for the first event or EOF on each partition, so needs to happen after consumers are started
+    for( auto &[_,topicData] : m_topics )
+    {
+        for( auto & stream : topicData.streams )
+            stream -> start();
+    }
 
     if( !m_staticPublishers.empty() || !m_dynamicPublishers.empty() )
     {
@@ -201,6 +237,13 @@ void KafkaAdapterManager::stop()
     // stop all consumers
     for( auto & it : m_consumerVector )
         it -> stop();
+
+    // after consumers so nothing is pushed while the streams free their events
+    for( auto &[_,topicData] : m_topics )
+    {
+        for( auto & stream : topicData.streams )
+            stream -> stop();
+    }
 
     if( m_producerPollThreadActive )
     {
@@ -252,7 +295,7 @@ void KafkaAdapterManager::pollProducers()
     }
 }
 
-void KafkaAdapterManager::onMessage( RdKafka::Message * msg ) const
+PushPullStream * KafkaAdapterManager::onMessage( RdKafka::Message * msg ) const
 {
     auto topicIt = m_topics.find( msg -> topic_name() );
     if( topicIt == m_topics.end() )
@@ -260,7 +303,7 @@ void KafkaAdapterManager::onMessage( RdKafka::Message * msg ) const
         std::string errmsg = "KafkaAdapterManager: Message received on unknown topic: " + msg -> topic_name() +
             " errcode: " + RdKafka::err2str( msg -> err() ) + " error: " + msg -> errstr();
         pushStatus( StatusLevel::ERROR, KafkaStatusMessageType::MSG_RECV_ERROR, errmsg );
-        return;
+        return nullptr;
     }
     auto & topicData = topicIt -> second;
 
@@ -268,21 +311,34 @@ void KafkaAdapterManager::onMessage( RdKafka::Message * msg ) const
     {
         std::string errmsg = "KafkaAdapterManager: Message received with null key on topic " + msg -> topic_name() + ".";
         pushStatus( StatusLevel::ERROR, KafkaStatusMessageType::MSG_RECV_ERROR, errmsg );
-        return;
+        return nullptr;
     }
 
+    PushPullStream * stream = nullptr;
     auto subscribersIt = topicData.subscribers.find( *msg -> key() );
     if( subscribersIt != topicData.subscribers.end() )
     {
         bool live = topicData.flaggedReplayComplete;
+        if( !live && !topicData.streams.empty() )
+        {
+            //partitions that are done replaying ( or new partitions we dont have a stream for ) are live
+            auto partition = ( size_t ) msg -> partition();
+            if( partition < topicData.streams.size() && !topicData.streams[ partition ] -> replayComplete() )
+                stream = topicData.streams[ partition ].get();
+            else
+                live = true;
+        }
+
         for( auto it : subscribersIt -> second )
-            it -> onMessage( msg, live );
+            it -> onMessage( msg, live, stream );
     }
 
     //Note we always have to tick wildcard as live because it can get messages from multiple
     //partitions, some which may have done replaying and some not ( not to mention that data can be out of order )
     if( topicData.wildcardSubscriber )
-        topicData.wildcardSubscriber -> onMessage( msg, true );
+        topicData.wildcardSubscriber -> onMessage( msg, true, nullptr );
+
+    return stream;
 }
 
 //Called from individual consumers once that partitions they are servicing for a given topic have all hit EOF
@@ -294,6 +350,18 @@ void KafkaAdapterManager::markConsumerReplayDone( KafkaConsumer * consumer, cons
         return;
 
     topicIt -> second.markConsumerReplayDone( consumer );
+}
+
+//Called from consumers when a partition hits EOF
+void KafkaAdapterManager::markPartitionReplayDone( const std::string & topic, int32_t partition )
+{
+    auto topicIt = m_topics.find( topic );
+    if( topicIt == m_topics.end() )
+        return;
+
+    auto & streams = topicIt -> second.streams;
+    if( ( size_t ) partition < streams.size() )
+        streams[ partition ] -> flagReplayComplete();
 }
 
 /*** TopicData ***/
@@ -331,6 +399,9 @@ void KafkaAdapterManager::TopicData::markReplayComplete()
     bool prevVal = flaggedReplayComplete.exchange( true );
     if( !prevVal )
     {
+        for( auto & stream : streams )
+            stream -> flagReplayComplete();
+
         // Flag all regular subscribers
         for( auto& subscriberEntry : subscribers )
         {

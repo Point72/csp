@@ -128,6 +128,8 @@ class TestCspDataFrame(unittest.TestCase):
         except ImportError:
             return
 
+        import asyncio
+
         df = csp.DataFrame()
         df["a"] = csp.count(csp.timer(timedelta(seconds=0.01)))
         df["b"] = csp.count(csp.timer(timedelta(seconds=0.01))) * 2
@@ -135,14 +137,15 @@ class TestCspDataFrame(unittest.TestCase):
         starttime = datetime(2021, 4, 26)
         endtime = starttime + timedelta(seconds=10)
 
-        _ = df.to_perspective(starttime, endtime)
+        async def _test():
+            _ = df.to_perspective(starttime, endtime)
 
-        # realtime
-        widget = df.to_perspective(utc_now(), endtime=timedelta(seconds=30), realtime=True)
-        import time
+            # realtime
+            widget = df.to_perspective(utc_now(), endtime=timedelta(seconds=30), realtime=True)
+            await asyncio.sleep(1)
+            widget.stop()
 
-        time.sleep(1)
-        widget.stop()
+        asyncio.run(_test())
 
 
 if __name__ == "__main__":

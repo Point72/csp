@@ -514,6 +514,37 @@ PyObject * PyStruct::getattr( PyObject * attr )
     return getattr_( field, ( const Struct * ) struct_.get() );
 }
 
+void PyStruct::setattr( PyObject * attr, PyObject * value )
+{
+    if( structMeta() -> field( attr ) )
+    {
+        setattr( struct_.get(), attr, value );
+        return;
+    }
+
+    // getattr already falls back to GenericGetAttr for non-fields, which is why
+    // property getters work. Do the analogous thing for data descriptors such as
+    // property setters. GenericSetAttr cannot be used for every unknown name:
+    // struct classes are heap types with an instance __dict__, so that would
+    // start accepting arbitrary attributes.
+    PyObjectPtr descr = PyObjectPtr::own( PyObject_GetAttr( reinterpret_cast<PyObject *>( Py_TYPE( this ) ), attr ) );
+    if( descr.get() )
+    {
+        if( Py_TYPE( descr.get() ) -> tp_descr_set )
+        {
+            if( PyObject_GenericSetAttr( this, attr, value ) < 0 )
+                CSP_THROW( PythonPassthrough, "" );
+            return;
+        }
+    }
+    else if( PyErr_ExceptionMatches( PyExc_AttributeError ) )
+        PyErr_Clear();
+    else
+        CSP_THROW( PythonPassthrough, "" );
+
+    CSP_THROW( AttributeError, "'" << Py_TYPE( this ) -> tp_name << "' object has no attribute '" << PyUnicode_AsUTF8( attr ) << "'" );
+}
+
 void PyStruct::setattr( Struct * s, PyObject * attr, PyObject * value )
 {
     auto * field = static_cast<const DialectStructMeta *>( s -> meta() ) -> field( attr );

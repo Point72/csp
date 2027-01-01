@@ -356,6 +356,49 @@ class TestCspStruct(unittest.TestCase):
 
             _ = Foo()
 
+    def test_property_setter(self):
+        class S(csp.Struct):
+            _a: int
+
+            @property
+            def a(self):
+                return self._a
+
+            @a.setter
+            def a(self, x):
+                self._a = x
+
+        s = S()
+        s._a = 5
+        self.assertEqual(s.a, 5)
+
+        s.a = 1
+        self.assertEqual(s._a, 1)
+        self.assertEqual(s.a, 1)
+
+        setattr(s, "a", 9)
+        self.assertEqual(s._a, 9)
+        self.assertEqual(s.a, 9)
+
+        s._a = 2
+        self.assertEqual(s._a, 2)
+        self.assertEqual(s.a, 2)
+
+        with self.assertRaisesRegex(AttributeError, "object has no attribute 'missing'"):
+            s.missing = 3
+
+        class ReadOnly(csp.Struct):
+            x: int
+
+            @property
+            def y(self):
+                return self.x
+
+        r = ReadOnly(x=1)
+        self.assertEqual(r.y, 1)
+        with self.assertRaises(AttributeError):
+            r.y = 2
+
     def test_raw_struct_type(self):
         class StructA(csp.Struct):
             b: int

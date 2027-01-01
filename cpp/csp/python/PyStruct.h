@@ -56,7 +56,7 @@ struct CSPTYPESIMPL_EXPORT PyStruct : public PyObject
 
     //Helper methods
     PyObject * getattr( PyObject * attr );
-    void       setattr( PyObject * attr, PyObject * value ) { setattr( struct_.get(), attr, value ); }
+    void       setattr( PyObject * attr, PyObject * value );
 
     static void setattr( Struct * s, PyObject * attr, PyObject * value );
 
